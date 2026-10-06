@@ -144,3 +144,69 @@ struct LibSignatureManager: View {
         signatures = (try? await client.signatures()) ?? signatures
     }
 }
+
+/// Choose a saved signature, or draw a new one and use it (signature.js `pick`).
+struct LibSignaturePicker: View {
+    @Environment(ThemeStore.self) private var theme
+    @Environment(\.dismiss) private var dismiss
+    let client: OdysseusClient
+    let onPick: (SavedSignature) -> Void
+    @State private var signatures: [SavedSignature] = []
+    @State private var drawing = false
+    @State private var error: String?
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(drawing ? "New signature" : "Choose a signature").font(.odySans(15, .semibold)).foregroundStyle(p.accent)
+                Spacer()
+                OdyIconButton(symbol: "xmark", label: "Close") { dismiss() }
+            }
+            if drawing || signatures.isEmpty {
+                SignatureView { image in
+                    Task {
+                        guard let png = SignatureView.png(image) else { return }
+                        do {
+                            let s = try await client.saveSignature(png: png, width: Int(image.size.width), height: Int(image.size.height))
+                            choose(s)
+                        } catch { self.error = AppModel.describe(error) }
+                    }
+                }
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                        ForEach(signatures) { s in
+                            Button { choose(s) } label: {
+                                VStack(spacing: 4) {
+                                    if let data = s.pngData, let img = NSImage(data: data) {
+                                        Image(nsImage: img).resizable().scaledToFit().frame(height: 56)
+                                            .padding(6).frame(maxWidth: .infinity)
+                                            .background(Color.white, in: .rect(cornerRadius: 6))
+                                    }
+                                    Text(s.name ?? "Signature").font(.ody(10)).foregroundStyle(p.muted).lineLimit(1)
+                                }
+                                .padding(6)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("Use \(s.name ?? "signature")")
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+                OdyButton("Draw a new signature") { drawing = true }
+            }
+            if let error { Text(error).font(.ody(10)).foregroundStyle(p.accent) }
+        }
+        .padding(18)
+        .frame(width: 520)
+        .background(p.panel)
+        .task { signatures = (try? await client.signatures()) ?? [] }
+    }
+
+    private func choose(_ s: SavedSignature) {
+        onPick(s)
+        dismiss()
+    }
+}

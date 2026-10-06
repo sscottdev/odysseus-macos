@@ -27,14 +27,8 @@ public struct PDFPages: Decodable, Sendable, Equatable {
         public var rectPx: [Double]
         public var id: String { name }
 
-        /// document.js: signature by type or by a name/label hint.
-        public var isSignature: Bool {
-            type == "signature" || ("\(name) \(label ?? "")").range(of: #"sign(?:ed|ature)"#, options: [.regularExpression, .caseInsensitive]) != nil
-        }
-        /// Text fields whose name or label mention a date get a Today button.
-        public var isDate: Bool {
-            type == "text" && ("\(name) \(label ?? "")").range(of: #"\b(date|dated)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
-        }
+        public var isSignature: Bool { PDFMarkup.isSignature(name: name, label: label, type: type) }
+        public var isDate: Bool { PDFMarkup.isDate(name: name, label: label, type: type) }
     }
 }
 
@@ -53,6 +47,8 @@ public struct PDFExportPreview: Decodable, Sendable {
         public var page: Int?
         public var value: JSONValue?
         public var id: String { name }
+        public var isSignature: Bool { PDFMarkup.isSignature(name: name, label: label, type: type ?? "text") }
+        public var isDate: Bool { PDFMarkup.isDate(name: name, label: label, type: type ?? "text") }
     }
 }
 
@@ -238,6 +234,16 @@ public enum PDFMarkup {
         }
         guard newBody != body else { return md }
         return ns.replacingCharacters(in: m.range(at: 2), with: newBody)
+    }
+
+    /// document.js: a signature by type or by a name/label hint.
+    public static func isSignature(name: String, label: String?, type: String) -> Bool {
+        type == "signature" || "\(name) \(label ?? "")".range(of: #"sign(?:ed|ature)"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Text fields whose name or label mention a date get a Today button.
+    public static func isDate(name: String, label: String?, type: String) -> Bool {
+        type == "text" && "\(name) \(label ?? "")".range(of: #"\b(date|dated)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// "06/10/2026" like the web's Today button (dd/mm/yyyy).
