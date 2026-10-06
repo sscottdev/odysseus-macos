@@ -18,6 +18,10 @@
     <dict>
         <key>NSAllowsLocalNetworking</key>  <true/>
     </dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Odysseus listens while you hold the mic button so you can dictate a message.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Odysseus turns your dictation into text for the chat composer.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Odysseus serves its own interface on this Mac and, if you turn on LAN access, to your paired phone.</string>
 </dict>
