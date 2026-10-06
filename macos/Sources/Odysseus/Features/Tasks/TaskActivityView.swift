@@ -152,7 +152,7 @@ struct TaskActivityView: View {
                                 if completedOnly {
                                     CompletedCard(run: run, open: { open(run) })
                                 } else {
-                                    ActivityRow(store: store, run: run, repeats: repeats, open: { open(run) })
+                                    ActivityRow(store: store, run: run, repeats: repeats, open: { open(run) }, report: { openReport(run) })
                                 }
                             }
                             if store.runsHasMore && query.isEmpty {
@@ -212,6 +212,15 @@ struct TaskActivityView: View {
         }
     }
 
+    /// tasks.js "Visual report": a research run's report, natively, in its own window.
+    private func openReport(_ run: TaskRun) {
+        guard let id = run.researchId, !id.isEmpty else { return }
+        let model = model
+        OdyWindows.present("Research — \(run.displayName)", tab: true, size: CGSize(width: 860, height: 760), theme: theme) {
+            TaskResearchReportWindow(model: model, id: id)
+        }
+    }
+
     /// tasks.js `_openResultInChat`: prefer an online endpoint serving the run's model.
     private func open(_ run: TaskRun) {
         Task {
@@ -241,6 +250,7 @@ private struct ActivityRow: View {
     let run: TaskRun
     let repeats: Int
     let open: () -> Void
+    let report: () -> Void
     @State private var expanded = false
 
     var body: some View {
@@ -284,6 +294,9 @@ private struct ActivityRow: View {
                         Spacer()
                         if run.kind == "llm" || run.kind == "research" {
                             OdyButton("Open in chat", action: open).accessibilityLabel("Open \(run.displayName) in chat")
+                            if run.kind == "research", !(run.researchId ?? "").isEmpty {
+                                OdyButton("Visual report", action: report).help("Open the research report")
+                            }
                         } else {
                             OdyButton("Copy log") { ActivityRules.copy("\(run.displayName)\n\(text)"); store.flash("Log copied") }
                         }
@@ -446,5 +459,19 @@ private struct HistoryRow: View {
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.5)))
         .contentShape(.rect)
         .onTapGesture { if long { withAnimation(Motion.fast) { expanded.toggle() } } }
+    }
+}
+
+/// The research report a task produced, hosted in its own window.
+private struct TaskResearchReportWindow: View {
+    @Environment(ThemeStore.self) private var theme
+    let model: AppModel
+    let id: String
+    @State private var host: NSView?
+
+    var body: some View {
+        ResearchReportView(model: model, store: ResearchStore.shared(model.client), id: id, close: { OdyWindows.close(host) })
+            .background(WindowReader(view: $host))
+            .background(theme.palette.bg)
     }
 }
