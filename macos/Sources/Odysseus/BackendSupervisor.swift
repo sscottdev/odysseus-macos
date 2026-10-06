@@ -93,7 +93,10 @@ final class BackendSupervisor {
                 await offerMigration(into: dataDir)
             }
             do {
-                keyEnv = try BackendKeys.environment(dataDir: dataDir)
+                // Keys belong to a data folder: a copy run with ODYSSEUS_DATA_DIR
+                // must never read or overwrite the default folder's keys.
+                let service = Self.env["ODYSSEUS_DATA_DIR"] == nil ? Keychain().service : "com.odysseus.app:\(dataDir.path)"
+                keyEnv = try BackendKeys.environment(dataDir: dataDir, keychain: Keychain(service: service))
             } catch {
                 // The backend falls back to key files in dataDir; the next
                 // launch with a working Keychain moves them in.

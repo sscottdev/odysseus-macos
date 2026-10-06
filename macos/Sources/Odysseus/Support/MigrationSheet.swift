@@ -1,29 +1,23 @@
 import AppKit
 import SwiftUI
 
-/// Offers to import an existing checkout into `dataDir`, as a sheet on the main
-/// window (or a standalone window before it exists). Returns when the user
-/// imports or skips.
+/// Offers to import an existing checkout into `dataDir` in its own window and
+/// returns when the user imports or skips. Not a sheet: AppKit ignores
+/// terminate: while one is attached, so Quit and SIGTERM would hang.
 @MainActor
 func offerMigration(into dataDir: URL) async {
     await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
-        let parent = NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
-        let finish = {
-            if let parent { parent.endSheet(window) } else { window.close() }
-            done.resume()
-        }
-        window.contentViewController = NSHostingController(
-            rootView: MigrationSheet(dataDir: dataDir, finish: finish).environment(ThemeStore()))
+        window.isReleasedWhenClosed = false
         window.title = "Import"
-        if let parent {
-            parent.beginSheet(window)
-        } else {
-            window.isReleasedWhenClosed = false
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-        }
+        window.contentViewController = NSHostingController(
+            rootView: MigrationSheet(dataDir: dataDir) {
+                window.close()
+                done.resume()
+            }.environment(ThemeStore()))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 }
 
@@ -87,7 +81,9 @@ struct MigrationSheet: View {
         panel.canChooseFiles = false
         panel.directoryURL = checkout ?? FileManager.default.homeDirectoryForCurrentUser
         panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url {
+        // Non-modal: a runModal loop would swallow Quit and SIGTERM.
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
             checkout = url
             phase = .choose
         }
