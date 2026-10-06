@@ -38,7 +38,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // block: its .terminateLater wait needs the main queue free for stop().
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
+        source.setEventHandler {
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    // An open sheet makes AppKit ignore terminate:; close them first.
+                    for w in NSApp.windows { if let sheet = w.attachedSheet { w.endSheet(sheet) } }
+                    NSApp.terminate(nil)
+                }
+            }
+        }
         source.resume()
         sigterm = source
         Task { await supervisor.start() }
