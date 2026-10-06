@@ -258,7 +258,9 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
         client_ip = request.client.host if request.client else "unknown"
         try:
-            meta = upload_handler.save_upload(file, client_ip, owner=user)
+            # require_privilege returns "" when auth is off; store that as an
+            # unowned upload (like /api/upload) so the owner check below finds it.
+            meta = upload_handler.save_upload(file, client_ip, owner=user or None)
         except HTTPException:
             raise
         except Exception as e:

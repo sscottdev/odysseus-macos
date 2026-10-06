@@ -780,6 +780,8 @@ logger.info("STT service initialized (provider managed via settings)")
 from routes.document.document_routes import setup_document_routes
 document_router = setup_document_routes(session_manager, upload_handler)
 app.include_router(document_router)
+from routes.document_io_routes import setup_document_io_routes
+app.include_router(setup_document_io_routes(document_router))
 
 # Signatures (reusable image stamps)
 from routes.signature_routes import setup_signature_routes
