@@ -59,7 +59,7 @@ struct LibraryCard: View {
                 }
                 if !store.selecting { menu }
             }
-            if store.grid && !expanded, let preview = doc.preview, !preview.isEmpty {
+            if store.grid && !expanded, let preview = doc.preview.map(Self.stripMarkers), !preview.isEmpty {
                 Text(highlighted(String(preview.prefix(220)))).font(.ody(10)).foregroundStyle(p.fg.opacity(0.6))
                     .lineLimit(5).frame(maxWidth: .infinity, alignment: .topLeading)
             }

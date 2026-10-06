@@ -219,7 +219,7 @@ struct LibraryView: View {
             ScrollView {
                 Group {
                     if store.grid {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 10)], spacing: 10) { cards }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 10, alignment: .top)], spacing: 10) { cards }
                     } else {
                         LazyVStack(spacing: 6) { cards }
                     }
