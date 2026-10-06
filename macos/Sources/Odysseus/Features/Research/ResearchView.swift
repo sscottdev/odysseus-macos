@@ -36,7 +36,9 @@ struct ResearchView: View {
         "e.g. How does end-to-end encryption work in Signal, step by step",
         "e.g. The history of the printing press in East Asia, 700 CE → 1600 CE",
     ]
+    /// Fallback until GET /api/search/providers answers.
     static let providers = ["", "searxng", "duckduckgo", "tavily", "brave", "google", "serper"]
+    @State private var searchProviders: [SearchProvider] = []
     static let formats = [("", "Auto"), ("product", "Product"), ("comparison", "Compare"), ("howto", "How-to"), ("factcheck", "Fact-check")]
 
     private var llmEndpoints: [ModelEndpoint] {
@@ -145,8 +147,16 @@ struct ResearchView: View {
                 }
                 setting("Search engine") {
                     Picker("Search engine", selection: $provider) {
-                        ForEach(Self.providers, id: \.self) { Text($0.isEmpty ? "Default" : $0).tag($0) }
+                        Text("Default").tag("")
+                        if searchProviders.isEmpty {
+                            ForEach(Self.providers.dropFirst(), id: \.self) { Text($0).tag($0) }
+                        } else {
+                            ForEach(searchProviders) { prov in
+                                Text(prov.label + (prov.available == false ? " (not configured)" : "")).tag(prov.id)
+                            }
+                        }
                     }
+                    .task { if searchProviders.isEmpty { searchProviders = (try? await model.client.searchProviders()) ?? [] } }
                 }
             }
             GridRow {
