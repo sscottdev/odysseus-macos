@@ -1,11 +1,20 @@
 import Foundation
 
-/// Editor tools (web: editor/build/toolbar.js). Raw value = shortcut key.
+/// Left-toolbar tools (web: editor/build/toolbar.js). AI tools open the AI panel on their tool.
 enum EditorTool: String, CaseIterable, Identifiable {
-    case move = "v", crop = "c", brush = "b", eraser = "e", lasso = "l", wand = "w"
+    case move, crop, brush, eraser, lasso, wand, sam, inpaint, rembg, sharpen, enhance
 
     var id: String { rawValue }
-    var label: String { "\(self)".capitalized }
+
+    var label: String {
+        switch self {
+        case .sam: "SAM"
+        case .rembg: "Bg Remove"
+        case .enhance: "Enhance"
+        default: rawValue.capitalized
+        }
+    }
+
     var symbol: String {
         switch self {
         case .move: "arrow.up.and.down.and.arrow.left.and.right"
@@ -14,15 +23,42 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .eraser: "eraser"
         case .lasso: "lasso"
         case .wand: "wand.and.stars"
+        case .sam: "scope"
+        case .inpaint: "paintbrush"
+        case .rembg: "scissors"
+        case .sharpen: "diamond"
+        case .enhance: "sparkles"
         }
     }
-    var paints: Bool { self == .brush || self == .eraser }
+
+    /// Single-key shortcut (web toolKeyMap).
+    var key: String? {
+        switch self {
+        case .move: "v"
+        case .crop: "c"
+        case .brush: "b"
+        case .eraser: "e"
+        case .lasso: "l"
+        case .wand: "w"
+        case .inpaint: "m"
+        case .sharpen: "s"
+        default: nil
+        }
+    }
+
+    var isAI: Bool { [.sam, .inpaint, .rembg, .sharpen, .enhance].contains(self) }
+    /// Tools that drag a brush over the canvas.
+    var paints: Bool { self == .brush || self == .eraser || self == .inpaint }
+
+    /// Toolbar groups, separated by a rule.
+    static let groups: [[EditorTool]] = [[.move, .crop], [.brush, .eraser], [.lasso, .wand, .sam],
+                                         [.inpaint, .rembg, .sharpen, .enhance]]
 }
 
 enum EditorCommand: Equatable {
     case undo, redo, deselect, selectAll, invertSelection, newLayer
     case copy, cut, paste, deleteSelection
-    case save, export
+    case save, saveCopy, export
     case tool(EditorTool)
     case brushSmaller, brushBigger
     case confirm, cancel
@@ -53,7 +89,8 @@ enum EditorShortcuts {
             case ("x", []): return .cut
             case ("v", []): return .paste
             case ("s", []): return .save
-            case ("s", .shift), ("e", .shift): return .export
+            case ("s", .shift): return .saveCopy
+            case ("e", .shift): return .export
             case ("=", _), ("+", _): return .zoomIn
             case ("-", []): return .zoomOut
             case ("0", []): return .zoomFit
@@ -69,15 +106,17 @@ enum EditorShortcuts {
         case "delete": return .deleteSelection
         case "return": return .confirm
         case "escape": return .cancel
-        default: return EditorTool(rawValue: key).map(EditorCommand.tool)
+        default: return EditorTool.allCases.first { $0.key == key }.map(EditorCommand.tool)
         }
     }
 
     /// The cheatsheet (web: editor/shortcuts-popover.js).
     static let cheatsheet: [(keys: String, action: String)] = [
         ("⌘Z / ⇧⌘Z", "Undo / redo"),
-        ("V C B E L W", "Move, crop, brush, eraser, lasso, wand"),
-        ("[ / ]", "Brush size"),
+        ("V C B E", "Move, crop, brush, eraser"),
+        ("L W", "Lasso, magic wand"),
+        ("M S", "Inpaint, sharpen"),
+        ("[ / ]", "Brush size −/+ 10%"),
         ("⌘C / ⌘X / ⌘V", "Copy, cut, paste"),
         ("⌘A / ⇧⌘D", "Select all / deselect"),
         ("⌥⌘I", "Invert selection"),
@@ -86,7 +125,9 @@ enum EditorShortcuts {
         ("↩ / ⎋", "Apply / cancel crop"),
         ("⌘= ⌘- ⌘0 ⌘1", "Zoom in, out, fit, 100%"),
         ("⌘-drag (move)", "Snap to edges and centres"),
-        ("⌘S / ⇧⌘S", "Save to gallery / export file"),
+        ("⇧-click / ⌥-click", "Wand: add / subtract"),
+        ("⌘S / ⇧⌘S", "Save / save as copy"),
+        ("⇧⌘E", "Export PNG or JPEG"),
         ("?", "This list"),
     ]
 }
