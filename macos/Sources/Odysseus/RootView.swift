@@ -4,6 +4,7 @@ import SwiftUI
 /// Picks what the window shows: backend start-up, first-run setup, login, or the app.
 struct RootView: View {
     @Environment(ThemeStore.self) private var theme
+    @Environment(\.openWindow) private var openWindow
     let supervisor: BackendSupervisor
     let model: AppModel
 
@@ -23,12 +24,17 @@ struct RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { ThemeBackdrop(model: model) }
+        .overlay { ToastHost() }
         .foregroundStyle(p.fg)
         .font(.ody(13))
         .preferredColorScheme(theme.isLight ? .light : .dark)
         .modifier(ScreenshotTour(model: model))
         .task(id: supervisor.state) {
             if supervisor.state == .ready { await model.connect() }
+        }
+        .onAppear {
+            MainWindow.open = openWindow
+            QuickChatPanel.shared.theme = theme
         }
     }
 }

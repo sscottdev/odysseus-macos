@@ -22,6 +22,8 @@ public struct ChatRequest: Sendable {
     public var selectedEndpointID: String?
     /// Agent shell access; nil leaves it to the user's privileges.
     public var allowBash: Bool?
+    /// No memory recall/save and no history (chat.js:1922).
+    public var incognito = false
 
     public init(sessionID: String, message: String) {
         self.sessionID = sessionID
@@ -53,6 +55,7 @@ public struct ChatRequest: Sendable {
         if agent, let allowBash { f.append(("allow_bash", allowBash ? "true" : "false")) }
         if let workspace, !workspace.isEmpty { f.append(("workspace", workspace)) }
         if let presetID { f.append(("preset_id", presetID)) }
+        if incognito { f.append(("incognito", "true")) }
         return f
     }
 }

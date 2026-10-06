@@ -238,6 +238,7 @@ extension AppModel {
         r.webSearch = webSearch
         r.workspace = mode == .agent ? workspace : nil
         r.allowBash = allowBash
+        r.incognito = incognito
         if let m = model {
             r.selectedModel = m.name
             r.selectedEndpointID = m.endpoint.endpointId
@@ -256,7 +257,7 @@ extension AppModel {
                         planMode plan: Bool, replyID: UUID, continuing: UUID?) async {
         do {
             if selectedSessionID == nil {
-                let session = try await client.createSession(
+                let session = try await client.createSession(name: incognito ? "Nobody" : "",
                     endpointID: model?.endpoint.endpointId, model: model?.name, endpointURL: model?.endpoint.url)
                 selectedSessionID = session.id
                 await refreshSessions()

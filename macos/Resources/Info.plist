@@ -22,6 +22,16 @@
     <string>Odysseus listens while you hold the mic button so you can dictate a message.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Odysseus turns your dictation into text for the chat composer.</string>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>           <dict><key>default</key><string>Send to Odysseus</string></dict>
+            <key>NSMessage</key>            <string>sendToOdysseus</string>
+            <key>NSPortName</key>           <string>Odysseus</string>
+            <key>NSSendTypes</key>          <array><string>public.utf8-plain-text</string></array>
+            <key>NSRequiredContext</key>    <dict/>
+        </dict>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Odysseus serves its own interface on this Mac and, if you turn on LAN access, to your paired phone.</string>
 </dict>

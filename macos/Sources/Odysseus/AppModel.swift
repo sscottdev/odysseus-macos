@@ -26,6 +26,8 @@ final class AppModel {
     }
     var webSearch = false
     var allowBash = true
+    /// New chats skip history and memory (web incognito toggle; SessionsStore deletes them when left).
+    var incognito = false
     var planMode = false
     var isStreaming = false
     /// The composer's text; actions (edit & resend, ask-user, /prompt) write it.
