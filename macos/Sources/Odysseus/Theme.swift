@@ -1,70 +1,247 @@
 import AppKit
 import CoreText
 import Observation
+import OdysseusKit
 import SwiftUI
 
-/// The web app's theme model (static/js/theme.js): five editable base colours,
-/// everything else mixed from them. Presets are copied from THEMES there.
+/// The resolved look of the active theme (static/js/theme.js `applyColors`): five
+/// base colours, the 14 ADV_KEYS overrides (or their web defaults), the derived
+/// syntax colours, and the font/density/frosted options. Read it as `theme.palette`.
 struct Palette: Equatable {
+    /// The hex source this palette was built from.
+    var colors: ThemeColors
+    var options: ThemeOptions
+    var uiScale: Double
+
     var bg, fg, panel, border, accent: Color
-    // Per-theme overrides (theme.js `advanced`); nil = derived like the web's defaults.
-    var userBubble: Color? = nil
-    var aiBubble: Color? = nil
-    var input: Color? = nil
-    var sendButton: Color? = nil
-    var brand: Color? = nil
+    // ADV_KEYS: the override when set, otherwise theme.js computeAdvancedDefaults.
+    var userBubbleBg, aiBubbleBg, bubbleBorder, sidebarBg, brandColor, brandMixTo, hamburgerColor: Color
+    var inputBg, inputBorder, sendBg, sendHover, codeBg, codeFg, toggleActive: Color
+    /// `--hl-*`: syntax highlighting colours derived from the base colours.
+    var syntax: Syntax
+    /// The background effect colour (`--bg-effect-color`, else fg).
+    var effect: Color
+
+    struct Syntax: Equatable {
+        var bg, fg, keyword, string, comment, function, number, builtin, variable, params: Color
+    }
+
+    var frosted: Bool { options.frosted }
+    var font: ThemeFont { options.font }
+    var density: ThemeDensity { options.density }
+    /// Light when the background is (deriveSyntaxColors' `bgL >= 50`).
+    var isLight: Bool { ThemeMath.hsl(colors.bg).l >= 50 }
+    /// Padding multiplier for the density setting (web: .density-* message/list padding).
+    var spacing: CGFloat { [.compact: 0.7, .comfortable: 1, .spacious: 1.35][options.density] ?? 1 }
 
     /// `color-mix(in srgb, var(--fg) N%, transparent)` — the web's fill/hover layers.
     func tint(_ percent: Double) -> Color { fg.opacity(percent / 100) }
     var muted: Color { fg.opacity(0.55) }
-    var userBubbleBg: Color { userBubble ?? Color.mix(fg, bg, 0.08) }
-    var aiBubbleBg: Color { aiBubble ?? panel }
-    var inputBg: Color { input ?? panel }
-    var sendBg: Color { sendButton ?? accent }
-    var brandColor: Color { brand ?? accent }
-    /// One Dark code background (`--hl-bg`), darkened from bg for light themes too.
-    var codeBg: Color { Color.mix(.black, bg, 0.25) }
 
-    static let presets: [(name: String, palette: Palette)] = [
-        ("dark", .init(bg: "#282c34", fg: "#9cdef2", panel: "#111111", border: "#355a66", accent: "#e06c75")),
-        ("light", .init(bg: "#f0ebe3", fg: "#5a5248", panel: "#faf6f0", border: "#d4cdc2", accent: "#c47d5a")),
-        ("midnight", .init(bg: "#0d1117", fg: "#c9d1d9", panel: "#161b22", border: "#30363d", accent: "#f85149")),
-        ("paper", .init(bg: "#faf8f5", fg: "#3b3836", panel: "#ffffff", border: "#d5d0c8", accent: "#c5ac4a")),
-        ("cyberpunk", .init(bg: "#0a0a0f", fg: "#0ff0fc", panel: "#12101a", border: "#9b30ff", accent: "#e040fb")),
-        ("retrowave", .init(bg: "#1a1a2e", fg: "#e94560", panel: "#16213e", border: "#533483", accent: "#e94560")),
-        ("forest", .init(bg: "#1b2a1b", fg: "#a8d5a2", panel: "#142414", border: "#3d6b3d", accent: "#7cb871")),
-        ("ocean", .init(bg: "#0b1a2c", fg: "#64d2ff", panel: "#091422", border: "#1e5074", accent: "#4facfe")),
-        ("ume", .init(bg: "#2b1b2e", fg: "#f5c2e7", panel: "#1e1420", border: "#6c4675", accent: "#f5a0c0")),
-        ("copper", .init(bg: "#1c1410", fg: "#e8c39e", panel: "#140f0a", border: "#7a5533", accent: "#d4764e")),
-        ("terminal", .init(bg: "#000000", fg: "#00ff41", panel: "#0a0a0a", border: "#003b00", accent: "#00ff41")),
-        ("organs", .init(bg: "#0a0406", fg: "#efe1c8", panel: "#15080a", border: "#3a1519", accent: "#c83240")),
-        ("lavender", .init(bg: "#f3eef8", fg: "#3d3551", panel: "#faf7ff", border: "#cec3de", accent: "#9b6dcc")),
-        ("gpt", .init(bg: "#212121", fg: "#ececec", panel: "#171717", border: "#424242", accent: "#949494",
-                      userBubble: "#2f2f2f", aiBubble: "#171717", input: "#2f2f2f",
-                      sendButton: "#949494", brand: "#ffffff")),
-        ("claude", .init(bg: "#262624", fg: "#f5f4f0", panel: "#30302e", border: "#4a4a47", accent: "#c6613f")),
-        ("cute", .init(bg: "#fff0f5", fg: "#d4608a", panel: "#fff8fa", border: "#f0c0d0", accent: "#ff6b9d")),
-    ]
+    init(colors: ThemeColors, options: ThemeOptions = ThemeOptions(), uiScale: Double = 1) {
+        self.colors = colors
+        self.options = options
+        self.uiScale = uiScale
+        let adv = ThemeMath.advancedDefaults(colors).merging(colors.advanced ?? [:]) { $1 }
+        func c(_ key: String) -> Color { Color(hex: adv[key] ?? "#000000") }
+        bg = Color(hex: colors.bg)
+        fg = Color(hex: colors.fg)
+        accent = Color(hex: colors.red)
+        // Frosted (style.css body.theme-frosted): panels become 32% tinted glass
+        // with fg-tinted borders over the window material.
+        panel = options.frosted ? Color(hex: colors.panel).opacity(0.32) : Color(hex: colors.panel)
+        border = options.frosted ? fg.opacity(0.22) : Color(hex: colors.border)
+        userBubbleBg = c("userBubbleBg"); aiBubbleBg = c("aiBubbleBg"); bubbleBorder = c("bubbleBorder")
+        sidebarBg = c("sidebarBg"); brandColor = c("brandColor"); brandMixTo = c("brandMixTo")
+        hamburgerColor = c("hamburgerColor"); inputBg = c("inputBg"); inputBorder = c("inputBorder")
+        sendBg = c("sendBtnBg"); sendHover = c("sendBtnHover"); codeBg = c("codeBg"); codeFg = c("codeFg")
+        toggleActive = c("toggleActive")
+        if options.frosted {
+            aiBubbleBg = aiBubbleBg.opacity(0.32); sidebarBg = sidebarBg.opacity(0.32); inputBg = inputBg.opacity(0.32)
+        }
+        let s = ThemeMath.syntax(colors)
+        syntax = Syntax(bg: Color(hex: s.bg), fg: Color(hex: s.fg), keyword: Color(hex: s.keyword),
+                        string: Color(hex: s.string), comment: Color(hex: s.comment), function: Color(hex: s.function),
+                        number: Color(hex: s.number), builtin: Color(hex: s.builtin), variable: Color(hex: s.variable),
+                        params: Color(hex: s.params))
+        effect = Color(hex: options.bgEffectColor ?? colors.fg)
+    }
+
+    static let presets: [(name: String, palette: Palette)] = ThemePresets.all.map { ($0.name, Palette(colors: $0.colors)) }
 }
 
-/// The selected theme, kept per Mac. ponytail: local only; sync with /api/prefs/theme
-/// (same JSON as the web) when the native settings screen lands.
+/// The active theme, custom themes and UI scale. Cached in UserDefaults for first
+/// paint (the web's inline pre-paint script), synced with /api/prefs/theme and
+/// /api/prefs/custom-themes in the exact JSON the web writes.
 @MainActor @Observable
 final class ThemeStore {
-    var name: String {
-        didSet { UserDefaults.standard.set(name, forKey: "theme") }
+    /// The `/api/prefs/theme` value. Every change re-resolves the palette and saves.
+    private(set) var saved: SavedTheme
+    private(set) var customThemes: [String: CustomTheme]
+    /// Web `odysseus-ui-scale` ('100' | '125'): per device, never synced.
+    var uiScale: Double {
+        didSet { UserDefaults.standard.set(uiScale, forKey: Self.scaleKey); resolve() }
     }
-    var palette: Palette { Palette.presets.first { $0.name == name }?.palette ?? Palette.presets[0].palette }
-    var isLight: Bool { ["light", "paper", "lavender", "cute"].contains(name) }
+    private(set) var palette: Palette
 
-    init() { name = UserDefaults.standard.string(forKey: "theme") ?? "dark" }
+    var name: String { saved.name }
+    var isLight: Bool { palette.isLight }
+
+    @ObservationIgnored private var client: OdysseusClient?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    private static let themeKey = "themePref", customKey = "customThemes", scaleKey = "uiScale"
+
+    init() {
+        let d = UserDefaults.standard
+        let cached = d.data(forKey: Self.themeKey).flatMap { try? JSONDecoder().decode(SavedTheme.self, from: $0) }
+        // The pre-port app stored just a preset name under "theme".
+        let legacy = d.string(forKey: "theme").flatMap { n in ThemePresets.colors(n).map { SavedTheme(name: n, colors: $0, options: .defaults(for: n)) } }
+        saved = cached ?? legacy ?? Self.preset("dark")
+        customThemes = d.data(forKey: Self.customKey).flatMap { try? JSONDecoder().decode([String: CustomTheme].self, from: $0) } ?? [:]
+        let scale = d.object(forKey: Self.scaleKey) as? Double ?? 1
+        uiScale = scale
+        palette = Palette(colors: (cached ?? legacy ?? Self.preset("dark")).colors)
+        resolve()
+    }
+
+    static func preset(_ name: String) -> SavedTheme {
+        SavedTheme(name: name, colors: ThemePresets.colors(name) ?? ThemePresets.all[0].colors, options: .defaults(for: name))
+    }
+
+    // MARK: Changing the theme
+
+    /// theme.js swatch click: preset colours plus that theme's default options,
+    /// or a custom theme with its stored options.
+    func select(_ name: String) {
+        if let ct = customThemes[name] {
+            set(SavedTheme(name: name, colors: ct.colors, options: ct.options))
+        } else {
+            set(Self.preset(name))
+        }
+    }
+
+    /// Edits the colours. Like theme.js, edits land in the active custom theme
+    /// when one is active, otherwise in the transient "custom" slot.
+    func setColors(_ colors: ThemeColors) {
+        var t = saved
+        t.colors = colors
+        if customThemes[t.name] != nil {
+            customThemes[t.name]?.colors = colors
+            pushCustomThemes()
+        } else {
+            t.name = "custom"
+        }
+        set(t)
+    }
+
+    /// Harmony "Generate": always the transient "custom" slot.
+    func applyGenerated(_ colors: ThemeColors) { set(SavedTheme(name: "custom", colors: colors, options: saved.options)) }
+
+    func setOptions(_ edit: (inout ThemeOptions) -> Void) {
+        var t = saved
+        edit(&t.options)
+        set(t)
+    }
+
+    func reset() { set(Self.preset("dark")) }
+
+    func set(_ theme: SavedTheme) {
+        guard theme != saved else { return }
+        saved = theme
+        resolve()
+        scheduleSave()
+    }
+
+    // MARK: Custom themes
+
+    enum SaveError: LocalizedError {
+        case emptyName, invalidName, builtIn, limit
+        var errorDescription: String? {
+            switch self {
+            case .emptyName: "Enter a name."
+            case .invalidName: "Invalid name."
+            case .builtIn: "Cannot overwrite a built-in theme."
+            case .limit: "Max \(ThemePresets.maxCustom) custom themes. Delete one first."
+            }
+        }
+    }
+
+    /// theme.js doSave/import: slug the name, store the current look, switch to it.
+    func saveCustom(named raw: String, colors: ThemeColors? = nil, options: ThemeOptions? = nil) throws(SaveError) {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { throw .emptyName }
+        let slug = ThemePresets.slug(trimmed)
+        guard !slug.isEmpty else { throw .invalidName }
+        guard ThemePresets.colors(slug) == nil else { throw .builtIn }
+        guard customThemes[slug] != nil || customThemes.count < ThemePresets.maxCustom else { throw .limit }
+        let entry = CustomTheme(colors: colors ?? saved.colors, options: options ?? saved.options)
+        customThemes[slug] = entry
+        pushCustomThemes()
+        set(SavedTheme(name: slug, colors: entry.colors, options: entry.options))
+    }
+
+    func deleteCustom(_ name: String) {
+        customThemes[name] = nil
+        pushCustomThemes()
+    }
+
+    // MARK: Sync
+
+    /// Pulls both prefs. The server is the shared store, so its theme wins over
+    /// the local cache; server custom themes are merged over local ones.
+    func sync(client: OdysseusClient) async {
+        self.client = client
+        guard saveTask == nil else { return }  // a local edit is still on its way up
+        if let server = try? await client.themePref(), saveTask == nil, server != saved {
+            saved = server
+            resolve()
+        }
+        if let server = try? await client.customThemes() {
+            customThemes.merge(server) { $1 }
+            cacheCustomThemes()
+        }
+    }
+
+    private func scheduleSave() {
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: Self.themeKey) }
+        saveTask?.cancel()
+        // Debounced: ColorPicker drags emit a value per frame.
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            if let client { try? await client.setThemePref(saved) }
+            if !Task.isCancelled { saveTask = nil }
+        }
+    }
+
+    private func pushCustomThemes() {
+        cacheCustomThemes()
+        let themes = customThemes
+        if let client { Task { try? await client.setCustomThemes(themes) } }
+    }
+
+    private func cacheCustomThemes() {
+        if let data = try? JSONEncoder().encode(customThemes) { UserDefaults.standard.set(data, forKey: Self.customKey) }
+    }
+
+    private func resolve() {
+        OdyFont.choice = saved.options.font
+        OdyFont.scale = uiScale * (saved.options.density == .compact ? 13.0 / 14 : 1)
+        palette = Palette(colors: saved.colors, options: saved.options, uiScale: uiScale)
+    }
 }
 
 // MARK: - Type
 
 enum OdyFont {
-    /// Registers the web app's bundled fonts (Fira Code, Inter). CoreText reads
-    /// .woff2 directly, so the files in static/fonts are used as they are.
+    /// The theme's font choice and text scale (density × UI scale). Set by ThemeStore
+    /// on the main actor; read by `Font.ody` while views render.
+    nonisolated(unsafe) static var choice: ThemeFont = .mono
+    nonisolated(unsafe) static var scale: Double = 1
+
+    /// Registers the web app's bundled fonts (Fira Code, Inter, OpenDyslexic).
+    /// CoreText reads .woff2 directly, so the files in static/fonts are used as they are.
     static func register() {
         let fileDir = URL(filePath: #filePath).deletingLastPathComponent()
         let candidates = [
@@ -81,13 +258,20 @@ enum OdyFont {
 }
 
 extension Font {
-    /// Fira Code, the web app's default UI font. Sizes follow its dense scale (9–14px).
+    /// The UI font: Fira Code by default, or the theme's font choice (theme.js FONT_MAP),
+    /// scaled by density and the UI text size. Sizes follow the web's dense scale (9–14px).
     static func ody(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .custom("Fira Code", size: size).weight(weight)
+        let s = size * OdyFont.scale
+        return switch OdyFont.choice {
+        case .mono: .custom("Fira Code", size: s).weight(weight)
+        case .sans: .system(size: s, weight: weight)
+        case .serif: .custom("Georgia", size: s).weight(weight)
+        case .opendyslexic: .custom("OpenDyslexic", size: s).weight(weight)
+        }
     }
     /// Inter, used by the web app's window chrome.
     static func odySans(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .custom("Inter", size: size).weight(weight)
+        .custom("Inter", size: size * OdyFont.scale).weight(weight)
     }
 }
 
@@ -101,10 +285,19 @@ enum Motion {
 
 extension Color: @retroactive ExpressibleByStringLiteral {
     /// "#rrggbb"
-    public init(stringLiteral hex: String) {
-        let v = UInt32(hex.dropFirst(), radix: 16) ?? 0
-        self.init(.sRGB, red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255,
-                  blue: Double(v & 0xff) / 255)
+    public init(stringLiteral hex: String) { self.init(hex: hex) }
+
+    /// "#rgb" or "#rrggbb"; black when unparseable.
+    init(hex: String) {
+        let c = ThemeMath.rgb(hex) ?? (0, 0, 0)
+        self.init(.sRGB, red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255)
+    }
+
+    /// "#rrggbb" in sRGB, for writing picker values back to the theme JSON.
+    var hex: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .black
+        return ThemeMath.hex(r: Int((c.redComponent * 255).rounded()), g: Int((c.greenComponent * 255).rounded()),
+                             b: Int((c.blueComponent * 255).rounded()))
     }
 
     /// `color-mix(in srgb, a t, b)`: `t` of `a` over `b`, opaque.
