@@ -11,7 +11,7 @@ struct CookbookView: View {
     @State private var depFocus: (package: String, host: String)?
 
     enum Tab: String, CaseIterable {
-        case launch, download, dependencies, active
+        case launch, download, dependencies, active, settings
         var title: String { rawValue.capitalized }
         var symbol: String {
             switch self {
@@ -19,6 +19,7 @@ struct CookbookView: View {
             case .download: "arrow.down.to.line"
             case .dependencies: "shippingbox"
             case .active: "waveform.path.ecg"
+            case .settings: "gearshape"
             }
         }
     }
@@ -44,6 +45,8 @@ struct CookbookView: View {
                 case .dependencies:
                     CookbookDepsView(model: model, focus: depFocus?.package, focusHost: depFocus?.host)
                         .id(depFocus.map { $0.package + "|" + $0.host } ?? "")
+                case .settings:
+                    CookbookSettingsView(model: model)
                 case .active:
                     VSplitView {
                         CookbookRunningView(model: model).frame(minHeight: 200)
