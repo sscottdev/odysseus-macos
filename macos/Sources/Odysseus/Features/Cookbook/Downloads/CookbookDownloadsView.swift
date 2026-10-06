@@ -190,24 +190,32 @@ final class DownloadsModel {
 
     /// Starts the oldest queued download on each server that has nothing running.
     private func advanceQueue() async {
-        guard let client else { return }
         for host in Set(tasks.map(\.host)) {
             let onHost = tasks.filter { $0.host == host }
             guard !onHost.contains(where: { $0.status == "running" }),
                   let next = onHost.filter({ $0.status == "queued" }).min(by: { $0.sessionId < $1.sessionId }) else { continue }
-            do {
-                let sid = try await client.downloadsStart(next.payload)
-                let old = next.sessionId
-                try await client.downloadsUpdateTasks { tasks, _ in
-                    for i in tasks.indices where tasks[i].objectValue?["sessionId"]?.stringValue == old {
-                        tasks[i] = tasks[i].setting("id", .string(sid)).setting("sessionId", .string(sid))
-                            .setting("status", .string("running"))
-                    }
+            await startQueued(next)
+        }
+    }
+
+    /// Starts a queued download now (web "Start now" / `_startQueuedDownload`).
+    func startQueued(_ t: DownloadTask) async {
+        guard let client else { return }
+        busy.insert(t.id)
+        defer { busy.remove(t.id) }
+        do {
+            let sid = try await client.downloadsStart(t.payload)
+            let old = t.sessionId
+            try await client.downloadsUpdateTasks { tasks, _ in
+                for i in tasks.indices where tasks[i].objectValue?["sessionId"]?.stringValue == old {
+                    tasks[i] = tasks[i].setting("id", .string(sid)).setting("sessionId", .string(sid))
+                        .setting("status", .string("running"))
                 }
-            } catch {
-                message = "Couldn't start queued \(next.name): \(AppModel.describe(error))"
-                try? await setSaved(next.sessionId, ["status": .string("error")])
             }
+            await poll()
+        } catch {
+            message = "Couldn't start queued \(t.name): \(AppModel.describe(error))"
+            try? await setSaved(t.sessionId, ["status": .string("error")])
         }
     }
 
@@ -469,6 +477,9 @@ private struct TaskRow: View {
                     ProgressView().controlSize(.small)
                 } else {
                     switch task.status {
+                    case "queued":
+                        OdyIconButton(symbol: "play.circle", label: "Start now") { Task { await dl.startQueued(task) } }
+                        OdyIconButton(symbol: "xmark", label: "Remove from list") { Task { await dl.remove(task) } }
                     case "running":
                         OdyIconButton(symbol: "stop.circle", label: "Stop download") { Task { await dl.cancel(task) } }
                     case "error", "stopped":

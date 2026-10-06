@@ -109,8 +109,12 @@ private struct ServeScreen: View {
                 if serve.stopping.contains(t.sessionId) {
                     ProgressView().controlSize(.small)
                 } else if alive {
+                    OdyButton("Edit") { Task { await serve.handle(.edit(sessionId: t.sessionId)) } }
+                        .help("Edit & relaunch with changed settings")
                     OdyButton("Stop") { Task { await serve.stop(t) } }
                 } else {
+                    OdyButton("Edit") { Task { await serve.handle(.edit(sessionId: t.sessionId)) } }
+                        .help("Edit & relaunch with changed settings")
                     OdyIconButton(symbol: "xmark", label: "Dismiss \(t.name)") { Task { await serve.remove(t) } }
                 }
             }
