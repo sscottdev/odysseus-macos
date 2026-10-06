@@ -472,7 +472,8 @@ final class DocEditorModel {
     nonisolated static func imageMarkdown(_ files: [(id: String, name: String)], text: String, at sel: NSRange) -> String {
         let ns = text as NSString
         let lines = files.map { f -> String in
-            var alt = (f.name as NSString).deletingPathExtension.replacingOccurrences(of: #"[\[\]\n\r]"#, with: " ", options: .regularExpression)
+            var alt = f.name.replacingOccurrences(of: #"\.[^.]+$"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"[\[\]\n\r]"#, with: " ", options: .regularExpression)
             alt = alt.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
             let id = f.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? f.id
             return "![\(alt.isEmpty ? "image" : alt)](/api/upload/\(id))"
