@@ -20,6 +20,7 @@ struct MainView: View {
                 SidebarView(model: model)
                     .frame(width: store.width)
                     .background(p.panel)
+                    .themeZone(["panel", "sidebarBg", "border"])
                     .overlay(alignment: .trailing) { resizeHandle }
             case .mini:
                 SidebarRail(model: model)
@@ -71,6 +72,10 @@ struct MainView: View {
         .task {
             NotificationCenterStore.shared.start(model: model)
             AppServices.shared.start(model: model)
+            Task {
+                await CustomFonts.shared.load(model.client)
+                theme.fontsChanged()
+            }
             Onboarding.shared.showIfFirstRun()
             await Shortcuts.shared.load(model.client)
         }

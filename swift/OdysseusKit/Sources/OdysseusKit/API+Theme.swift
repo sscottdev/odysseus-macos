@@ -43,6 +43,8 @@ public enum ThemePattern: String, Codable, Sendable, CaseIterable {
 /// Everything besides colours that a theme carries, fully resolved.
 public struct ThemeOptions: Sendable, Hashable {
     public var font: ThemeFont = .mono
+    /// A family from /api/fonts/custom (theme.js stores its name in `font`); wins over `font`.
+    public var customFont: String?
     public var density: ThemeDensity = .comfortable
     public var bgPattern: ThemePattern = .none
     /// nil = follow the text colour.
@@ -83,7 +85,7 @@ public struct SavedTheme: Codable, Sendable, Hashable {
         try c.encode(name, forKey: .name)
         try c.encode(colors, forKey: .colors)
         let o = options
-        if o.font != .mono { try c.encode(o.font, forKey: .font) }
+        if let custom = o.customFont { try c.encode(custom, forKey: .font) } else if o.font != .mono { try c.encode(o.font, forKey: .font) }
         if o.density != .comfortable { try c.encode(o.density, forKey: .density) }
         if o.bgPattern != .none { try c.encode(o.bgPattern, forKey: .bgPattern) }
         if let ec = o.bgEffectColor, !ec.isEmpty { try c.encode(ec, forKey: .bgEffectColor) }
@@ -110,7 +112,7 @@ public struct CustomTheme: Codable, Sendable, Hashable {
         try colors.encode(to: encoder)
         var c = encoder.container(keyedBy: SavedTheme.CodingKeys.self)
         let o = options
-        try c.encode(o.font, forKey: .font)
+        try c.encode(o.customFont ?? o.font.rawValue, forKey: .font)
         try c.encode(o.density, forKey: .density)
         try c.encode(o.bgPattern, forKey: .bgPattern)
         // The web stores its effect picker's value, which shows the text colour when unset.
@@ -126,7 +128,9 @@ extension ThemeOptions {
     /// when a preset is picked (THEME_DEFAULT_* in theme.js).
     static func decode(_ c: KeyedDecodingContainer<SavedTheme.CodingKeys>, name: String?) throws -> ThemeOptions {
         var o = name.map(ThemeOptions.defaults(for:)) ?? ThemeOptions()
-        if let v = try? c.decodeIfPresent(ThemeFont.self, forKey: .font) { o.font = v }
+        if let raw = try? c.decodeIfPresent(String.self, forKey: .font) {
+            if let v = ThemeFont(rawValue: raw) { o.font = v } else if !raw.isEmpty { o.customFont = raw }
+        }
         if let v = try? c.decodeIfPresent(ThemeDensity.self, forKey: .density) { o.density = v }
         if let v = try? c.decodeIfPresent(ThemePattern.self, forKey: .bgPattern) { o.bgPattern = v }
         if let v = try? c.decodeIfPresent(String.self, forKey: .bgEffectColor) { o.bgEffectColor = v.isEmpty ? nil : v }
@@ -339,5 +343,23 @@ extension OdysseusClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(PrefBody(value: value))
         _ = try await raw(req, check: true)
+    }
+}
+
+// MARK: - Custom fonts (routes/font_routes.py): files dropped into static/fonts/custom/.
+
+public struct CustomFontFile: Decodable, Sendable, Hashable {
+    public var file: String
+    public var url: String
+    public var format: String?
+}
+
+extension OdysseusClient {
+    /// Family (derived from the file name) → its files.
+    public func customFonts() async throws -> [String: [CustomFontFile]] {
+        // Plain decoder: family names are dictionary keys and must not be snake-case converted.
+        struct Reply: Decodable { var fonts: [String: [CustomFontFile]] }
+        let (data, _) = try await raw(request("api/fonts/custom"), check: true)
+        return try JSONDecoder().decode(Reply.self, from: data).fonts
     }
 }

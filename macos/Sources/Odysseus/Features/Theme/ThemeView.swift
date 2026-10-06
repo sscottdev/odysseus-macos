@@ -183,14 +183,15 @@ private struct CustomizeTab: View {
     var body: some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 14) {
+            ThemePreview()
             OdyPanel {
                 SectionHeader("Colors")
-                baseRow("Background", \.bg)
-                baseRow("Text", \.fg)
-                baseRow("Panel", \.panel)
+                baseRow("Background", \.bg, zone: "bg")
+                baseRow("Text", \.fg, zone: "fg")
+                baseRow("Panel", \.panel, zone: "panel")
                 advancedRow("Sidebar", "sidebarBg")
-                baseRow("Border", \.border)
-                baseRow("Accent", \.red)
+                baseRow("Border", \.border, zone: "border")
+                baseRow("Accent", \.red, zone: "red")
             }
 
             Button { withAnimation(Motion.fast) { showAdvanced.toggle() } } label: {
@@ -226,13 +227,14 @@ private struct CustomizeTab: View {
             OdyButton("Reset to Default") { theme.reset(); opened = nil }
         }
         .onAppear { opened = colors }
+        .onDisappear { ThemeZone.shared.key = nil }
         .onChange(of: theme.saved) { flash("Auto-saved") }
     }
 
     // MARK: Colour rows
 
-    private func baseRow(_ label: String, _ key: WritableKeyPath<ThemeColors, String>) -> some View {
-        ColorRow(label: label, hex: colors[keyPath: key], changed: !same(colors[keyPath: key], reference[keyPath: key])) { hex in
+    private func baseRow(_ label: String, _ key: WritableKeyPath<ThemeColors, String>, zone: String) -> some View {
+        ColorRow(label: label, hex: colors[keyPath: key], changed: !same(colors[keyPath: key], reference[keyPath: key]), zone: zone) { hex in
             var c = colors
             c[keyPath: key] = hex
             theme.setColors(c)
@@ -258,7 +260,7 @@ private struct CustomizeTab: View {
             theme.setColors(c)
         }
         return ColorRow(label: label, hex: effective(colors, key),
-                        changed: !same(effective(colors, key), effective(reference, key)),
+                        changed: !same(effective(colors, key), effective(reference, key)), zone: key,
                         set: set, reset: { set(effective(reference, key)) })
     }
 
@@ -304,18 +306,33 @@ private struct CustomizeTab: View {
         Binding(get: { theme.saved.options[keyPath: key] }, set: { v in theme.setOptions { $0[keyPath: key] = v } })
     }
 
+    /// A built-in font id or a custom family name (theme.js stores either in `font`).
+    private var fontChoice: Binding<String> {
+        Binding(get: { theme.saved.options.customFont ?? theme.saved.options.font.rawValue }, set: { v in
+            theme.setOptions { o in
+                if let f = ThemeFont(rawValue: v) { o.font = f; o.customFont = nil } else { o.customFont = v }
+            }
+        })
+    }
+
     private func fontAndLayout(_ p: Palette) -> some View {
         let o = theme.saved.options
         return OdyPanel {
             SectionHeader("Font & Layout")
             HStack(alignment: .bottom, spacing: 14) {
                 field("Font") {
-                    Picker("Font", selection: option(\.font)) {
-                        Text("Monospace").tag(ThemeFont.mono)
-                        Text("Sans-serif").tag(ThemeFont.sans)
-                        Text("Serif").tag(ThemeFont.serif)
-                        Text("OpenDyslexic (dyslexia-friendly)").tag(ThemeFont.opendyslexic)
+                    Picker("Font", selection: fontChoice) {
+                        Text("Monospace").tag(ThemeFont.mono.rawValue)
+                        Text("Sans-serif").tag(ThemeFont.sans.rawValue)
+                        Text("Serif").tag(ThemeFont.serif.rawValue)
+                        Text("OpenDyslexic (dyslexia-friendly)").tag(ThemeFont.opendyslexic.rawValue)
+                        let custom = CustomFonts.shared.families.keys.sorted()
+                        if !custom.isEmpty {
+                            Divider()
+                            ForEach(custom, id: \.self) { Text($0).tag($0) }
+                        }
                     }
+                    .help("Add fonts by dropping .ttf, .otf, .woff or .woff2 files into static/fonts/custom/ on the server.")
                 }
                 field("Density") {
                     Picker("Density", selection: option(\.density)) {
@@ -342,6 +359,7 @@ private struct CustomizeTab: View {
                 ColorPicker("Effect color", selection: Binding(
                     get: { p.effect }, set: { c in theme.setOptions { $0.bgEffectColor = c.hex } }), supportsOpacity: false)
                     .labelsHidden()
+                    .onHover { ThemeZone.shared.key = $0 ? "bgEffectColor" : nil }
                 ResetButton(visible: o.bgEffectColor != nil, label: "Reset effect color to text color") {
                     theme.setOptions { $0.bgEffectColor = nil }
                 }
@@ -467,6 +485,7 @@ private struct ColorRow: View {
     let label: String
     let hex: String
     let changed: Bool
+    var zone: String?
     let set: (String) -> Void
     let reset: () -> Void
 
@@ -483,6 +502,8 @@ private struct ColorRow: View {
             ResetButton(visible: changed, label: "Reset \(label)", action: reset)
         }
         .frame(minHeight: 24)
+        .contentShape(.rect)
+        .onHover { ThemeZone.shared.key = $0 ? zone : (ThemeZone.shared.key == zone ? nil : ThemeZone.shared.key) }
     }
 }
 
