@@ -149,3 +149,72 @@ extension ChatEvent.AskUser {
         raw = d
     }
 }
+
+/// Document events inside a chat stream (src/agent_loop.py:2131-2146, 5918-5922, 6153-6166).
+/// The web hands these to its doc editor (document.js streamDocOpen / handleDocUpdate /
+/// handleDocSuggestions); natively the docs screen subscribes through the chat.
+public enum DocStreamEvent: Sendable, Equatable {
+    /// A document tool started writing; title and language are empty for `update_document`.
+    case open(title: String, language: String)
+    /// The full content so far (replaces, never appends: document.js:10485-10517).
+    case delta(content: String)
+    /// The saved document (`doc_update`, also synthesised from a document tool's `tool_output`).
+    case update(Update)
+    case suggestions(docID: String, [Suggestion])
+
+    public struct Update: Sendable, Equatable {
+        public var docID: String
+        public var title: String?
+        public var language: String?
+        public var content: String?
+        public var version: Int?
+    }
+
+    public struct Suggestion: Sendable, Equatable {
+        public var id: String
+        public var find: String
+        public var replace: String
+        public var reason: String?
+    }
+
+    /// Parses one typed event; nil for anything that isn't about a document.
+    public init?(type: String, _ raw: [String: JSONValue]) {
+        switch type {
+        case "doc_stream_open":
+            self = .open(title: raw["title"]?.stringValue ?? "", language: raw["language"]?.stringValue ?? "")
+        case "doc_stream_delta":
+            self = .delta(content: raw["content"]?.stringValue ?? "")
+        case "doc_update":
+            guard let id = raw["doc_id"]?.stringValue else { return nil }
+            self = .update(.init(docID: id, title: raw["title"]?.stringValue, language: raw["language"]?.stringValue,
+                                 content: raw["content"]?.stringValue, version: raw["version"]?.intValue))
+        case "doc_suggestions":
+            guard let id = raw["doc_id"]?.stringValue else { return nil }
+            self = .suggestions(docID: id, (raw["suggestions"]?.arrayValue ?? []).compactMap {
+                guard let sid = $0["id"]?.stringValue ?? $0["id"]?.intValue.map(String.init) else { return nil }
+                return Suggestion(id: sid, find: $0["find"]?.stringValue ?? "", replace: $0["replace"]?.stringValue ?? "",
+                                  reason: $0["reason"]?.stringValue)
+            })
+        case "tool_output":
+            // Document tools also carry the result on tool_output (agent_loop.py:6006-6014, chat.js:3750-3763).
+            guard let id = raw["doc_id"]?.stringValue else { return nil }
+            self = .update(.init(docID: id, title: raw["document_title"]?.stringValue,
+                                 language: raw["document_language"]?.stringValue,
+                                 content: raw["document_content"]?.stringValue,
+                                 version: raw["document_version"]?.intValue))
+        default:
+            return nil
+        }
+    }
+}
+
+extension ChatEvent {
+    /// The document event this is, if any.
+    public var docEvent: DocStreamEvent? {
+        switch self {
+        case let .unknown(type, raw): DocStreamEvent(type: type, raw)
+        case let .toolOutput(t): DocStreamEvent(type: "tool_output", t.raw)
+        default: nil
+        }
+    }
+}
