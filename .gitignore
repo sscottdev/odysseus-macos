@@ -124,3 +124,6 @@ _scratch/
 # SwiftPM build output (macos/, swift/*)
 .build/
 .swiftpm/
+
+# The native app has a Features/Tasks area; the rule above must not hide it.
+!macos/Sources/Odysseus/Features/Tasks/
