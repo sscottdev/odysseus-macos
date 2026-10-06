@@ -284,11 +284,20 @@ extension OdysseusClient {
         if let endpointKind { f.append(("endpoint_kind", endpointKind)) }
         if let refreshTimeout { f.append(("model_refresh_timeout", refreshTimeout)) }
         if let apiKey, !apiKey.isEmpty { f.append(("api_key", apiKey)) }
-        return try await sendForm("api/model-endpoints/test", fields: f)
+        return try await send(probeRequest("api/model-endpoints/test", f))
     }
 
     public func addEndpoint(_ ep: NewEndpoint) async throws -> EndpointProbe {
-        try await sendForm("api/model-endpoints", fields: ep.fields)
+        try await send(probeRequest("api/model-endpoints", ep.fields))
+    }
+
+    /// Test and add probe the server synchronously: an unreachable host takes the server
+    /// ~60s (several model-list URLs, each with its own timeout), which would hit URLSession's
+    /// default 60s idle timeout first and report an error for an endpoint that was in fact saved.
+    private func probeRequest(_ path: String, _ fields: [(String, String)]) -> URLRequest {
+        var req = request(path, method: "POST", form: fields)
+        req.timeoutInterval = 180
+        return req
     }
 
     /// PATCH with no body toggles is_enabled.

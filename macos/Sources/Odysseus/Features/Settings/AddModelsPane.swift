@@ -70,6 +70,7 @@ private struct LocalEndpointCard: View {
     @State private var modelType = "llm"
     @State private var status = Status()
     @State private var busy: String?
+    @State private var testTask: Task<Void, Never>?
     @State private var justAdded = false
 
     var body: some View {
@@ -88,7 +89,8 @@ private struct LocalEndpointCard: View {
             HStack(spacing: 6) {
                 OdyMenu(selection: $modelType, options: [("llm", "LLM"), ("image", "Image")]).frame(width: 90)
                 OdyField("Paste endpoint URL, e.g. http://localhost:11434/v1", text: $url).onSubmit(add)
-                OdyButton(busy == "add" ? "Adding..." : "Add", prominent: true, action: add).disabled(busy != nil)
+                // Test doesn't block Add (admin.js only disables the test button while probing).
+                OdyButton(busy == "add" ? "Adding..." : "Add", prominent: true, action: add).disabled(busy == "add" || busy == "scan")
             }
             if showKey { OdyField("API key (optional — for protected local endpoints)", text: $apiKey, secure: true) }
             if busy == "scan" {
@@ -108,17 +110,21 @@ private struct LocalEndpointCard: View {
         let raw = url.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else { status = .error("Enter a base URL to test"); return }
         busy = "test"; status = Status(); justAdded = false
-        Task {
-            defer { busy = nil }
+        testTask = Task {
+            defer { if busy == "test" { busy = nil }; testTask = nil }
             do {
-                status = probeSummary(try await store.client.testEndpoint(baseURL: EndpointURL.normalize(raw), apiKey: apiKey), added: false)
-            } catch { status = .error("Test failed: " + AppModel.describe(error)) }
+                let d = try await store.client.testEndpoint(baseURL: EndpointURL.normalize(raw), apiKey: apiKey)
+                if !Task.isCancelled { status = probeSummary(d, added: false) }
+            } catch {
+                if !Task.isCancelled { status = .error("Test failed: " + AppModel.describe(error)) }
+            }
         }
     }
 
     private func add() {
         let raw = url.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else { status = .error("Enter a base URL (e.g. http://localhost:8002/v1)"); return }
+        testTask?.cancel()
         busy = "add"; status = Status(); justAdded = false
         Task {
             defer { busy = nil }
@@ -231,7 +237,7 @@ private struct APIEndpointCard: View {
                     .disabled(provider.device != nil)
                     .onSubmit(add)
                 OdyButton(busy == "add" ? (device == nil ? "Adding..." : "Waiting...") : "Add", prominent: true, action: add)
-                    .disabled(busy != nil)
+                    .disabled(busy == "add")
             }
             HStack(spacing: 8) {
                 StatusLine(status)
@@ -307,7 +313,7 @@ private struct APIEndpointCard: View {
         guard let u = validate() else { return }
         busy = "test"
         testTask = Task {
-            defer { busy = nil; testTask = nil }
+            defer { if busy == "test" { busy = nil }; testTask = nil }
             do {
                 let d = try await store.client.testEndpoint(baseURL: u, apiKey: apiKey, endpointKind: kind, refreshTimeout: "30")
                 status = probeSummary(d, added: false)
@@ -321,6 +327,7 @@ private struct APIEndpointCard: View {
 
     private func add() {
         if let flow = provider.device { signIn(flow); return }
+        testTask?.cancel()
         status = Status(); justAdded = false
         guard let u = validate() else { return }
         busy = "add"
