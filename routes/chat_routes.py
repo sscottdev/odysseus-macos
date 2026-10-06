@@ -346,6 +346,20 @@ def _is_contextual_browser_followup(message: str, sess) -> bool:
     return bool(_RECENT_BROWSER_CONTEXT_RE.search(_recent_session_text(sess, limit=12, max_chars=4000)))
 
 
+def _json_form_fields(body: dict) -> Dict[str, str]:
+    """Scalar JSON body fields as form-style strings (True -> "true"), so
+    chat_stream's ``.get(...).strip()`` / ``== "true"`` checks behave the same
+    for JSON and multipart callers. Lists (attachments) are read from the body
+    directly."""
+    out: Dict[str, str] = {}
+    for key, value in body.items():
+        if isinstance(value, bool):
+            out[key] = "true" if value else "false"
+        elif isinstance(value, (str, int, float)):
+            out[key] = str(value)
+    return out
+
+
 def _resolve_request_workspace(request, raw_value) -> tuple:
     """Resolve the posted workspace for this request: (workspace, rejected).
 
@@ -978,6 +992,10 @@ def setup_chat_routes(
         _set_user_time_from_request(request)
 
         form_data = await request.form()
+        if isinstance(body, dict):
+            # JSON callers: read every field (mode, use_web, preset_id,
+            # incognito, workspace, active_doc_id, ...) the same way as a form post.
+            form_data = _json_form_fields(body)
         message = form_data.get("message")
         session = form_data.get("session")
         attachments = form_data.get("attachments")

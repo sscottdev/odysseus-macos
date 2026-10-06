@@ -68,11 +68,19 @@ External content that reaches the LLM is treated as untrusted via `src/prompt_se
 - `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` everywhere.
 - **CSP:** nonce-based `script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net`. `style-src 'unsafe-inline'` is intentionally kept — `static/index.html` ships inline `<style>` blocks and JS modules set `style=""` attributes at runtime. Inline styles do not execute script so the risk is visual-only. Removing this requires templating the HTML files and auditing all JS-set style attributes.
 
+## macOS App
+
+The native app (`macos/`) bundles and supervises the same backend:
+
+- **TCC permissions are inherited from the launcher.** The backend and the agent's shell run as children of `Odysseus.app`, so any Files & Folders, Full Disk Access or Automation grant the user gives the app also applies to agent tool calls. Grant the minimum.
+- **The bundle is read-only.** Code and the Python runtime live in the signed `.app`; all mutable state (`app.db`, ChromaDB, uploads, logs) lives in `~/Library/Application Support/Odysseus`.
+- **Secrets come from the Keychain via env.** In bundled mode the app keeps `ODYSSEUS_APP_KEY` and `ODYSSEUS_API_KEY_KEY` in the login Keychain and passes them to the backend as environment variables, instead of key files on disk. The agent subprocess env allowlist keeps them out of tool shells.
+
 ## Known Gaps
 
 These are open, acknowledged, and contributor help is welcome:
 
-1. **No shell/filesystem sandbox.** The agent `bash` and `read_file`/`write_file` tools run as the app process user with no network egress filtering or filesystem confinement. A successful prompt-injection reaching a shell-enabled admin session can make outbound requests to internal services. See #1058 for the sandbox proposal.
+1. **No shell sandbox.** The agent `bash`/`python` tools run as the app process user with no network egress filtering or filesystem confinement; they only get an allowlisted environment (no provider API keys or app keys) and `HOME` pointed at the agent workspace. `read_file`/`write_file` *are* confined: paths resolve through an allowlist of roots, a deny-list of credential locations (`.ssh`, `.aws`, `~/Library/Keychains`, ...) and the app-state guard in `src/tool_execution.py`. A successful prompt-injection reaching a shell-enabled admin session can still make outbound requests to internal services. See #1058 for the sandbox proposal.
 
 2. **SSRF via `/api/v1/chat` `base_url` parameter.** A chat-scoped API token can supply an arbitrary `base_url`; the server forwards the LLM request to that host without validating the scheme or address. PR #1039 fixes this.
 

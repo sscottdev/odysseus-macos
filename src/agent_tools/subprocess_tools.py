@@ -1,12 +1,13 @@
 import asyncio
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
 import collections
 from typing import Optional, Callable, Awaitable, Tuple, Dict
-from core.platform_compat import IS_WINDOWS, find_bash
+from core.platform_compat import IS_WINDOWS, find_bash, kill_process_tree
 from src.constants import MAX_OUTPUT_CHARS
 
 DEFAULT_BASH_TIMEOUT = 60 * 60     # 1 hour
@@ -15,6 +16,9 @@ DEFAULT_PYTHON_TIMEOUT = 60 * 60
 PROGRESS_INTERVAL_S = 2.0
 PROGRESS_TAIL_LINES = 12
 TMUX_CAPTURE_LINES = 2000
+# Agent shells live on their own tmux server (not the user's default one) and
+# ignore ~/.tmux.conf.
+_TMUX = ("tmux", "-L", "odysseus", "-f", "/dev/null")
 
 
 async def _create_bash_subprocess(command: str, **kwargs):
@@ -43,11 +47,12 @@ def _tmux_session_name(session_id: Optional[str]) -> str:
     return f"ody-agent-{raw[:80] or 'default'}"
 
 
-async def _run_exec(*args: str, timeout: float = 10) -> Tuple[str, str, int]:
+async def _run_exec(*args: str, timeout: float = 10, env: Optional[dict] = None) -> Tuple[str, str, int]:
     proc = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=env,
     )
     try:
         out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -65,13 +70,13 @@ async def _run_exec(*args: str, timeout: float = 10) -> Tuple[str, str, int]:
 
 
 async def _tmux_has_session(name: str) -> bool:
-    _, _, rc = await _run_exec("tmux", "has-session", "-t", name, timeout=3)
+    _, _, rc = await _run_exec(*_TMUX, "has-session", "-t", name, timeout=3)
     return rc == 0
 
 
 async def _tmux_capture(name: str) -> str:
     out, _, _ = await _run_exec(
-        "tmux", "capture-pane", "-p", "-J", "-S", f"-{TMUX_CAPTURE_LINES}", "-t", name,
+        *_TMUX, "capture-pane", "-p", "-J", "-S", f"-{TMUX_CAPTURE_LINES}", "-t", name,
         timeout=5,
     )
     return out
@@ -79,28 +84,39 @@ async def _tmux_capture(name: str) -> str:
 
 async def _tmux_send_line(name: str, line: str) -> None:
     if line:
-        await _run_exec("tmux", "send-keys", "-t", name, "-l", line, timeout=5)
-    await _run_exec("tmux", "send-keys", "-t", name, "C-m", timeout=5)
+        await _run_exec(*_TMUX, "send-keys", "-t", name, "-l", line, timeout=5)
+    await _run_exec(*_TMUX, "send-keys", "-t", name, "C-m", timeout=5)
+
+
+# Workspace each live tmux session was last pointed at, so a later turn with a
+# different workspace moves the persistent shell instead of reusing a stale cwd.
+_TMUX_SESSION_CWD: Dict[str, str] = {}
 
 
 async def _ensure_tmux_session(name: str, cwd: str, env: Optional[dict]) -> None:
     if await _tmux_has_session(name):
-        await _run_exec("tmux", "send-keys", "-t", name, "stty -echo", "C-m", timeout=5)
+        await _run_exec(*_TMUX, "send-keys", "-t", name, "stty -echo", "C-m", timeout=5)
+        if _TMUX_SESSION_CWD.get(name) != cwd:
+            await _tmux_send_line(name, f"cd -- {shlex.quote(cwd)}")
+            _TMUX_SESSION_CWD[name] = cwd
         return
+    # The sandboxed env (HOME override, no API keys) goes to the tmux server
+    # this may start, so `show-environment -g` can't leak secrets, and via
+    # `env -i` to the shell itself.
+    env_args = [f"{k}={v}" for k, v in (env or {}).items()]
     await _run_exec(
-        "tmux", "new-session", "-d", "-s", name, "-c", cwd,
-        "env",
-        f"TERM={env.get('TERM', 'xterm-256color') if env else 'xterm-256color'}",
-        f"COLUMNS={env.get('COLUMNS', '120') if env else '120'}",
-        f"LINES={env.get('LINES', '40') if env else '40'}",
+        *_TMUX, "new-session", "-d", "-s", name, "-c", cwd,
+        "env", "-i", *env_args,
         "/bin/bash",
         "--noprofile",
         "--norc",
         timeout=10,
+        env=env,
     )
     if not await _tmux_has_session(name):
         raise RuntimeError(f"failed to create tmux session {name}")
-    await _run_exec("tmux", "send-keys", "-t", name, "stty -echo", "C-m", timeout=5)
+    _TMUX_SESSION_CWD[name] = cwd
+    await _run_exec(*_TMUX, "send-keys", "-t", name, "stty -echo", "C-m", timeout=5)
 
 
 def _output_after_marker(capture: str, start_marker: str, end_marker: str) -> Tuple[str, bool]:
@@ -176,7 +192,7 @@ async def _run_tmux_bash(
             return cleaned, "", rc, False
         if time.time() - started > timeout:
             try:
-                await _run_exec("tmux", "send-keys", "-t", name, "C-c", timeout=3)
+                await _run_exec(*_TMUX, "send-keys", "-t", name, "C-c", timeout=3)
             except Exception:
                 pass
             cleaned = _clean_tmux_command_output(body, wrapped)
@@ -204,6 +220,16 @@ def _clean_tmux_command_output(text: str, wrapped_command: str) -> str:
             continue
         cleaned.append(raw)
     return "\n".join(cleaned).strip()
+
+def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill the shell and everything it spawned. Callers start the process with
+    start_new_session=True, so its process group holds only its own children."""
+    kill_process_tree(proc.pid)
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
 
 async def _run_subprocess_streaming(
     proc: asyncio.subprocess.Process,
@@ -252,19 +278,13 @@ async def _run_subprocess_streaming(
         await asyncio.wait_for(proc.wait(), timeout=timeout)
     except asyncio.TimeoutError:
         timed_out = True
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        _kill_tree(proc)
         try:
             await asyncio.wait_for(proc.wait(), timeout=2)
         except Exception:
             pass
     except asyncio.CancelledError:
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        _kill_tree(proc)
         try:
             await asyncio.wait_for(proc.wait(), timeout=2)
         except Exception:
@@ -339,6 +359,7 @@ class BashTool:
                 stderr=asyncio.subprocess.PIPE,
                 env=_subproc_env,
                 cwd=agent_cwd(),
+                start_new_session=True,
             )
         except RuntimeError as e:
             return {"error": f"bash: {e}", "exit_code": 1}
@@ -367,6 +388,7 @@ class PythonTool:
             stderr=asyncio.subprocess.PIPE,
             env=_subproc_env,
             cwd=agent_cwd(),
+            start_new_session=True,
         )
         stdout, stderr, rc, timed_out = await _run_subprocess_streaming(
             proc,
