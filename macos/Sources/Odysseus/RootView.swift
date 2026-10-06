@@ -22,7 +22,7 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(p.bg)
+        .background { ThemeBackdrop(model: model) }
         .foregroundStyle(p.fg)
         .font(.ody(13))
         .preferredColorScheme(theme.isLight ? .light : .dark)
