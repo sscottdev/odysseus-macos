@@ -30,13 +30,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sigterm: DispatchSourceSignal?
 
     // A binary run outside a .app bundle (swift build output) launches BackgroundOnly:
-    // its windows show but never become key, so no text field gets keystrokes.
+    // its windows show but never become key, so no text field gets keystrokes. No
+    // activate() here: a click activates a regular app, and test launches shouldn't steal focus.
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.activate()
         // A bare SIGTERM would kill us and orphan the server; route it through a
         // normal quit instead. terminate: must not run inside this main-queue
         // block: its .terminateLater wait needs the main queue free for stop().
