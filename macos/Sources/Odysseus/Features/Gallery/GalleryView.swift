@@ -78,7 +78,8 @@ private struct GalleryContainer: View {
                     GalleryAlbumsView(gallery: gallery, actions: actions)
                 case .edit:
                     if let editing = gallery.editing {
-                        ImageEditorView(model: model, imageURL: model.client.url(editing.url))
+                        ImageEditorView(model: model, imageURL: model.client.url(editing.url), imageID: editing.id,
+                                        onSaved: { gallery.refresh() })
                     }
                 }
             }
