@@ -69,10 +69,12 @@ struct ResearchView: View {
         // jobs.js polls /api/research/active every 20s to adopt jobs started elsewhere.
         .task {
             await store.refresh()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                await store.refresh(library: false)
-            }
+            store.monitor()
+        }
+        .onChange(of: store.pendingReport, initial: true) { _, id in
+            guard let id else { return }
+            report = id
+            store.pendingReport = nil
         }
         .confirmationDialog("Clear all research from this list? Reports stay in the library.", isPresented: $confirmClear) {
             Button("Clear all", role: .destructive) { withAnimation(Motion.fast) { store.clearAll() } }

@@ -56,6 +56,7 @@ struct CookbookView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .task { CookbookActivity.shared.start(model.client) }
         .onReceive(NotificationCenter.default.publisher(for: CookbookHandoff.notification)) { note in
             guard let env = note.object as? CookbookHandoff.Envelope else { return }
             if case let .dependencies(pkg, _, host) = env.request {

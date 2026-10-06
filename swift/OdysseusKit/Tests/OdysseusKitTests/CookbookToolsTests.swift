@@ -100,4 +100,20 @@ struct CookbookToolsTests {
         """#.utf8))
         #expect(r.balancedCtx == 32768 && r.modelCtxMax == 131_072 && r.modelWeightsGb == 9.5)
     }
+
+    // MARK: Background status
+
+    @Test func activitySummaryMatchesTheWebIndicator() throws {
+        func rows(_ json: String) throws -> [RunningTaskStatus] { try client.decode(Data(json.utf8)) }
+        let serve = CookbookActivitySummary(try rows(#"[{"session_id":"a","type":"serve","status":"running","progress":"loading 45%"}]"#))
+        #expect(serve.text == "loading 45%" && serve.active == 1 && serve.tone == .active)
+        let ready = CookbookActivitySummary(try rows(#"[{"session_id":"a","type":"serve","status":"ready"}]"#))
+        #expect(ready.text == "ready")
+        let dl = CookbookActivitySummary(try rows(#"[{"session_id":"d","type":"download","status":"running","progress":"model.safetensors 37%|███"}]"#))
+        #expect(dl.text == "downloading 37%")
+        let failed = CookbookActivitySummary(try rows(#"[{"session_id":"a","type":"serve","status":"error"},{"session_id":"b","type":"download","status":"completed"}]"#))
+        #expect(failed.text == "error" && failed.tone == .error && failed.errors == 1)
+        #expect(CookbookActivitySummary(try rows(#"[{"session_id":"b","type":"download","status":"completed"}]"#)).text == "done")
+        #expect(CookbookActivitySummary([]).text == nil)
+    }
 }

@@ -30,7 +30,12 @@ struct RootView: View {
         .preferredColorScheme(theme.isLight ? .light : .dark)
         .modifier(ScreenshotTour(model: model))
         .task(id: supervisor.state) {
-            if supervisor.state == .ready { await model.connect() }
+            if supervisor.state == .ready {
+                await model.connect()
+                // Background status for sidebar indicators (cookbook + research packages).
+                CookbookActivity.shared.start(model.client)
+                ResearchStore.shared(model.client).monitor()
+            }
         }
         .onAppear {
             MainWindow.open = openWindow

@@ -304,3 +304,37 @@ extension OdysseusClient {
         return try await getJSON("api/hwfit/profiles", query: q)
     }
 }
+
+// MARK: - Background status (cookbookRunning.js:4262-4380)
+
+public struct CookbookActivitySummary: Sendable, Equatable {
+    public enum Tone: Sendable { case active, error, done }
+    /// Short status for an indicator ("loading 45%", "ready", "cooking", "downloading 12%", "error", "done").
+    public var text: String?
+    public var tone: Tone?
+    /// Running or ready tasks.
+    public var active: Int
+    public var errors: Int
+
+    /// From `/api/cookbook/tasks/status`, the way the web's background monitor reads it.
+    public init(_ tasks: [RunningTaskStatus]) {
+        let live = tasks.filter { $0.status == "running" || $0.status == "ready" }
+        active = live.count
+        errors = tasks.filter { $0.status == "error" }.count
+        if let t = live.first {
+            tone = .active
+            if t.type == "serve" {
+                text = (t.progress?.isEmpty == false ? t.progress : nil) ?? (t.status == "ready" ? "ready" : "cooking")
+            } else {
+                let pct = CookbookDownloads.fraction(fromProgress: t.progress ?? "").map { "\(Int(($0 * 100).rounded()))%" }
+                text = pct.map { "downloading \($0)" } ?? "downloading"
+            }
+        } else if errors > 0 {
+            text = "error"; tone = .error
+        } else if tasks.contains(where: { $0.status == "completed" }) {
+            text = "done"; tone = .done
+        } else {
+            text = nil; tone = nil
+        }
+    }
+}

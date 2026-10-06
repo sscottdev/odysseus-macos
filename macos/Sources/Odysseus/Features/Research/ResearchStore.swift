@@ -109,6 +109,33 @@ final class ResearchStore {
 
     var queuedCount: Int { jobs.count(where: { $0.status == .queued }) }
 
+    /// Running + queued jobs: the sidebar's research indicator (web panel.js `_syncResearchRail`).
+    var runningCount: Int { jobs.count(where: { $0.status == .running || $0.status == .queued }) }
+    /// Jobs that failed since launch (the web rail turns red).
+    var errorCount: Int { jobs.count(where: { $0.status == .error }) }
+    /// "R2"-style round of the first running job, for the indicator's label.
+    var runningRound: Int? { jobs.first { $0.status == .running }?.progress.round }
+
+    /// A report another screen asked to open (chat `#research-<id>` links, tasks, notifications).
+    /// `ResearchView` opens it and clears this.
+    var pendingReport: String?
+
+    func openReport(_ id: String) { pendingReport = id }
+
+    @ObservationIgnored private var monitorTask: Task<Void, Never>?
+
+    /// Adopt research started elsewhere even while the Research screen is closed
+    /// (web jobs.js: poll /api/research/active every 20s). Idempotent.
+    func monitor() {
+        guard monitorTask == nil else { return }
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh(library: false)
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
+    }
+
     /// "Start All": every queued job at once, or one after another (jobs.js startAllQueued[Sequential]).
     func startAll(sequential: Bool) async {
         let ids = jobs.filter { $0.status == .queued }.map(\.id)
