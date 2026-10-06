@@ -24,6 +24,7 @@ struct MarkdownView: View {
 
 struct BlockView: View, Equatable {
     @Environment(ThemeStore.self) private var theme
+    @Environment(\.chatLook) private var look
     let block: MDBlock
 
     nonisolated static func == (a: Self, b: Self) -> Bool { a.block == b.block }
@@ -35,13 +36,13 @@ struct BlockView: View, Equatable {
         case let .heading(level, text):
             let sizes: [CGFloat] = [15, 14.3, 13.7, 13.3, 13, 12.4]
             let colors = [c.keyword, c.function, c.string, c.builtin, c.variable, c.number]
-            Text(Inline.attributed(text, p, c))
+            Text(Inline.attributed(text, p, c, emoji: look.shortcodes))
                 .font(.ody(sizes[level - 1], level == 1 ? .bold : .semibold))
                 .foregroundStyle(colors[level - 1])
                 .padding(.top, 4)
                 .textSelection(.enabled)
         case let .paragraph(text):
-            Text(Inline.attributed(text, p, c)).lineSpacing(3).textSelection(.enabled)
+            Text(Inline.attributed(text, p, c, emoji: look.shortcodes)).lineSpacing(3).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         case let .code(lang, text, closed):
             CodeBlock(lang: lang, code: text, highlighted: closed)
@@ -97,8 +98,8 @@ struct BlockView: View, Equatable {
 
 /// Inline markdown via AttributedString, recoloured to the web's `.msg` rules.
 enum Inline {
-    static func attributed(_ s: String, _ p: Palette, _ c: CodePalette) -> AttributedString {
-        let src = LaTeX.inline(s)
+    static func attributed(_ s: String, _ p: Palette, _ c: CodePalette, emoji: Bool = false) -> AttributedString {
+        let src = LaTeX.inline(emoji ? Emoji.expand(s) : s)
         var a = (try? AttributedString(markdown: src, options: .init(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)))
             ?? AttributedString(src)
@@ -129,6 +130,7 @@ enum Inline {
 
 struct TableBlock: View {
     @Environment(ThemeStore.self) private var theme
+    @Environment(\.chatLook) private var look
     let header: [String]
     let align: [MDAlign]
     let rows: [[String]]
@@ -152,7 +154,7 @@ struct TableBlock: View {
 
     private func cell(_ s: String, _ i: Int) -> some View {
         let a: Alignment = switch align[safe: i] ?? .leading { case .leading: .leading; case .center: .center; case .trailing: .trailing }
-        return Text(Inline.attributed(s, theme.palette, CodePalette(theme.palette, light: theme.isLight)))
+        return Text(Inline.attributed(s, theme.palette, CodePalette(theme.palette, light: theme.isLight), emoji: look.shortcodes))
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minWidth: 72, maxWidth: .infinity, maxHeight: .infinity, alignment: a)
             .overlay(Rectangle().stroke(theme.palette.border.opacity(0.7), lineWidth: 0.5))

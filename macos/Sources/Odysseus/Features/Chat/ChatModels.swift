@@ -16,10 +16,19 @@ struct ChatMessage: Identifiable, Equatable {
     var requestedModel: String?
     var characterName: String?
     var attachments: [Attachment] = []
-    var images: [String] = []
+    var images: [GeneratedImage] = []
     var ask: ChatEvent.AskUser?
     var error: String?
-    var notes: [String] = []
+    var notes: [ChatNote] = []
+    /// Spinner label while nothing has streamed yet ("Preparing agent", research phases).
+    var status: String?
+    /// Deep research in progress (research_progress, chat.js:3089-3160).
+    var research: ChatResearch?
+    var findings: [Finding] = []
+    /// Documents the agent wrote this turn (doc_update), shown as open-able cards.
+    var docs: [DocRef] = []
+    /// Tools ran but the turn ended with almost no prose (chat.js:4036-4066).
+    var pausedMidTask = false
     var metrics: Metrics?
     var webSources: [WebSource] = []
     var ragSources: [RagSource] = []
@@ -34,6 +43,8 @@ struct ChatMessage: Identifiable, Equatable {
     var plan: String?
 
     struct Round: Equatable {
+        /// A banner opening the round (teacher takeover starts a new round, chat.js:3918-3939).
+        var banner: ChatNote?
         var text = ""
         var thinking = ""
         var thinkingTime: Double?
@@ -123,6 +134,62 @@ struct Attachment: Identifiable, Equatable {
 }
 
 struct WebSource: Equatable { var url: String; var title: String }
+
+/// A status line inside a reply: plain italic, or a labelled, tinted banner.
+struct ChatNote: Hashable {
+    enum Kind { case plain, teacher, failed, skill }
+    var kind: Kind = .plain
+    var title: String?
+    var text: String
+
+    init(_ text: String) { self.text = text }
+    init(_ kind: Kind, _ title: String, _ text: String) { self.kind = kind; self.title = title; self.text = text }
+}
+
+struct DocRef: Hashable { var id: String; var title: String }
+
+struct Finding: Equatable { var url: String; var title: String; var summary: String }
+
+/// A deep-research run streaming into a reply: the latest progress frame plus the
+/// timing the first frame carries (routes/chat_routes.py:1716-1806).
+struct ChatResearch: Equatable {
+    var progress: ResearchProgress
+    var newSources: Int?
+    var startedAt: Date?
+    var average: Double?
+
+    init(_ d: [String: JSONValue], previous: ChatResearch?) {
+        progress = ResearchProgress(
+            phase: d["phase"]?.stringValue, round: d["round"]?.intValue, queries: d["queries"]?.intValue,
+            totalSources: d["total_sources"]?.intValue, totalFindings: d["total_findings"]?.intValue,
+            title: d["title"]?.stringValue, message: d["message"]?.stringValue, model: d["model"]?.stringValue)
+        newSources = d["new_sources"]?.intValue
+        // Only the first frame carries the start time and average duration.
+        startedAt = d["started_at"]?.doubleValue.map { Date(timeIntervalSince1970: $0) } ?? previous?.startedAt
+        average = d["avg_duration"]?.doubleValue ?? previous?.average
+    }
+
+    /// Spinner text per phase (chat.js:3143-3159).
+    var label: String {
+        let p = progress, r = p.round.map(String.init) ?? "?"
+        switch p.phase {
+        case "probing": return "Verifying model: \(p.model ?? "?")"
+        case "planning": return "Analyzing question & planning research strategy"
+        case "searching":
+            let q = (p.queries ?? 0) > 0 ? " (\(p.queries!) queries)" : ""
+            let s = (p.totalSources ?? 0) > 0 ? " · \(p.totalSources!) sources" : ""
+            return "Round \(r): Searching\(q)\(s)"
+        case "reading":
+            if let t = p.title, !t.isEmpty { return "Reading: \(t)" }
+            return "Round \(r): Reading \(newSources.map(String.init) ?? "") pages · \(p.totalSources ?? 0) sources total"
+        case "analyzing": return "Round \(r): Analyzing \(p.totalFindings ?? 0) findings"
+        case "writing": return "Writing report · \(p.totalSources ?? 0) sources"
+        case "error", "warning": return p.message ?? "Search error"
+        default: return "Researching"
+        }
+    }
+}
+
 struct RagSource: Equatable { var filename: String; var similarity: Double?; var snippet: String? }
 
 /// The end-of-turn `metrics` payload (chatRenderer.js:2034 displayMetrics).
@@ -171,6 +238,7 @@ extension ChatMessage {
     mutating func apply(_ event: ChatEvent) -> Bool {
         switch event {
         case let .delta(s):
+            status = nil
             rounds[rounds.count - 1].text += s
         case let .thinking(s):
             rounds[rounds.count - 1].thinking += s
@@ -194,7 +262,7 @@ extension ChatMessage {
             } else {
                 rounds[r].tools.append(call)
             }
-            if let url = call.imageURL, !images.contains(url) { images.append(url) }
+            if let img = GeneratedImage(chatEvent: t.raw) { addImage(img) }
         case let .approvalRequired(ask), let .askUser(ask):
             self.ask = ask
         case let .agentStep(round):
@@ -229,7 +297,7 @@ extension ChatMessage {
         case "fallback":
             let selected = raw["selected_model"]?.stringValue ?? "model"
             let answered = raw["answered_by"]?.stringValue ?? "another model"
-            notes.append("Fallback: \(Self.shortModel(selected)) failed — answered by \(Self.shortModel(answered))")
+            notes.append(ChatNote("Fallback: \(Self.shortModel(selected)) failed — answered by \(Self.shortModel(answered))"))
             model = answered
         case "web_sources":
             webSources = (data?.arrayValue ?? []).compactMap {
@@ -244,13 +312,44 @@ extension ChatMessage {
         case "memories_used":
             memories = (data?.arrayValue ?? []).compactMap { $0["text"]?.stringValue }
         case "generated_image":
-            if let url = raw["image_url"]?.stringValue ?? raw["url"]?.stringValue, !images.contains(url) { images.append(url) }
+            if let img = GeneratedImage(chatEvent: raw) { addImage(img) }
+        case "agent_prep":
+            status = "Preparing agent"
+        case "teacher_takeover":
+            // The teacher's answer starts a fresh round under a banner (chat.js:3918-3939).
+            let teacher = raw["teacher_model"]?.stringValue ?? "teacher"
+            let why = raw["student_failure"]?.stringValue.map { " — \($0)" } ?? ""
+            rounds.append(Round(banner: ChatNote(.teacher, "Teacher takeover:", "escalating to \(teacher)\(why)")))
+        case "escalation_failed":
+            notes.append(ChatNote(.failed, "Teacher could not solve it:", raw["reason"]?.stringValue ?? ""))
+        case "skill_save_failed":
+            notes.append(ChatNote(.failed, "Skill not saved:", raw["reason"]?.stringValue ?? ""))
+        case "skill_saved":
+            let cat = raw["category"]?.stringValue.map { " [\($0)]" } ?? ""
+            notes.append(ChatNote(.skill, "Skill learned:", (raw["name"]?.stringValue ?? "") + cat))
+        case "research_progress":
+            if let d = data?.objectValue {
+                research = ChatResearch(d, previous: research)
+                status = research?.label
+            }
+        case "research_sources":
+            webSources = (data?.arrayValue ?? []).compactMap {
+                guard let url = $0["url"]?.stringValue else { return nil }
+                return WebSource(url: url, title: $0["title"]?.stringValue ?? url)
+            }
+        case "research_findings":
+            findings = Self.findings(data)
+        case "doc_update":
+            if let id = raw["doc_id"]?.stringValue {
+                let ref = DocRef(id: id, title: raw["title"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? "Document")
+                if let i = docs.firstIndex(where: { $0.id == id }) { docs[i] = ref } else { docs.append(ref) }
+            }
         case "rounds_exhausted":
             roundsExhausted = raw["rounds"]?.intValue ?? 0
         case "budget_exceeded":
-            notes.append("Tool budget reached (\(raw["used"]?.intValue ?? 0)/\(raw["limit"]?.intValue ?? 0) calls). Agent stopped.")
+            notes.append(ChatNote("Tool budget reached (\(raw["used"]?.intValue ?? 0)/\(raw["limit"]?.intValue ?? 0) calls). Agent stopped."))
         case "loop_breaker_triggered", "intent_nudge_exhausted":
-            notes.append("[Agent guard: \(raw["message"]?.stringValue ?? raw["reason"]?.stringValue ?? type)]")
+            notes.append(ChatNote("[Agent guard: \(raw["message"]?.stringValue ?? raw["reason"]?.stringValue ?? "internal stop")]"))
         case "agent_terminal", "chat_terminal":
             if let d = data?.objectValue, let m = Metrics(d) { metrics = m }
             if let msg = data?["failure"]?["message"]?.stringValue { error = msg }
@@ -260,6 +359,24 @@ extension ChatMessage {
             return false
         }
         return true
+    }
+
+    /// Dedupes by gallery id, else url (chat.js:733-761).
+    mutating func addImage(_ img: GeneratedImage) {
+        if let i = images.firstIndex(where: { ($0.galleryID != nil && $0.galleryID == img.galleryID) || $0.url == img.url }) {
+            images[i].galleryID = images[i].galleryID ?? img.galleryID
+            images[i].prompt = images[i].prompt ?? img.prompt
+            images[i].model = images[i].model ?? img.model
+        } else {
+            images.append(img)
+        }
+    }
+
+    static func findings(_ v: JSONValue?) -> [Finding] {
+        (v?.arrayValue ?? []).compactMap {
+            guard let url = $0["url"]?.stringValue else { return nil }
+            return Finding(url: url, title: $0["title"]?.stringValue ?? url, summary: $0["summary"]?.stringValue ?? "")
+        }
     }
 
     static func diff(_ v: JSONValue?) -> ToolCall.Diff? {
@@ -306,6 +423,7 @@ extension ChatMessage {
                           similarity: $0["similarity"]?.doubleValue, snippet: $0["snippet"]?.stringValue)
             }
             memories = (meta["memories_used"]?.arrayValue ?? []).compactMap { $0["text"]?.stringValue }
+            findings = Self.findings(meta["research_findings"])
             stopped = meta["stopped"]?.boolValue == true
             cancelled = meta["cancelled"]?.boolValue == true
             variants = (meta["variants"]?.arrayValue ?? []).compactMap {
@@ -314,7 +432,7 @@ extension ChatMessage {
             }
             variantIndex = meta["variantIndex"]?.intValue ?? max(0, variants.count - 1)
             for ev in meta["tool_events"]?.arrayValue ?? [] {
-                if let url = ev["image_url"]?.stringValue, !images.contains(url) { images.append(url) }
+                if let obj = ev.objectValue, let img = GeneratedImage(chatEvent: obj) { addImage(img) }
                 // An unresolved question re-opens its card (cleared by the caller if a user turn follows).
                 if let a = ev["ask_user"]?.objectValue, a["resolved"] == nil {
                     ask = ChatEvent.AskUser(payload: a)

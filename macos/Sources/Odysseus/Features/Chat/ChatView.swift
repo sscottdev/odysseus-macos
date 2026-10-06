@@ -6,17 +6,23 @@ struct ChatView: View {
     @Environment(ThemeStore.self) private var theme
     let model: AppModel
     @State private var dropping = false
+    @State private var atBottom = true
+    @AppStorage(UIVisibility.key) private var visData = Data()
 
     var body: some View {
         let p = theme.palette
+        let vis = SidebarView.visibility(visData)
+        let fullWidth = vis("chat-fullwidth")
         VStack(spacing: 0) {
-            ChatHeader(model: model)
+            if vis("chat-meta") { ChatHeader(model: model) }
 
             if model.messages.isEmpty {
                 Spacer()
                 VStack(spacing: 10) {
                     BrandMark()
-                    Text("New chat ready.").font(.ody(13)).foregroundStyle(p.muted)
+                    if vis("welcome-text") {
+                        Text(model.chat.research ? "Deep Research" : "New chat ready.").font(.ody(13)).foregroundStyle(p.muted)
+                    }
                 }
                 Spacer()
             } else {
@@ -36,15 +42,40 @@ struct ChatView: View {
                             }
                             Color.clear.frame(height: 1).id("bottom")
                         }
-                        .frame(maxWidth: 860)
-                        .padding(.horizontal, 24).padding(.vertical, 8)
+                        .frame(maxWidth: fullWidth ? .infinity : 860)
+                        .padding(.horizontal, fullWidth ? 12 : 24).padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
                     }
-                    .defaultScrollAnchor(.bottom)
+                    .defaultScrollAnchor(.bottom, for: .initialOffset)
+                    .environment(\.chatLook, ChatLook(vis))
+                    // Follow the stream only while the reader is at the bottom (chat.js isNearBottom).
+                    .onScrollGeometryChange(for: Bool.self) { g in
+                        g.contentOffset.y + g.containerSize.height >= g.contentSize.height - ChatScroll.nearBottom
+                    } action: { _, near in atBottom = near }
                     .onChange(of: model.messages.last?.text.count) {
-                        if model.isStreaming { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if model.isStreaming, atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
-                    .onChange(of: model.messages.count) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: model.messages.count) { old, new in
+                        // Your own new turn always scrolls; a page of older history never does.
+                        if atBottom || (new > old && model.messages.last?.role == .assistant && model.isStreaming) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !atBottom {
+                            Button { withAnimation(Motion.fast) { proxy.scrollTo("bottom", anchor: .bottom) } } label: {
+                                Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(model.isStreaming ? p.accent : p.fg)
+                                    .frame(width: 30, height: 30)
+                                    .background(p.panel, in: Circle())
+                                    .overlay(Circle().stroke(p.border))
+                            }
+                            .buttonStyle(.plain).padding(16)
+                            .help("Scroll to bottom").accessibilityLabel("Scroll to bottom")
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(Motion.fast, value: atBottom)
                 }
             }
 
@@ -76,6 +107,16 @@ struct ChatView: View {
             return true
         } isTargeted: { dropping = $0 }
         .environment(\.chatClient, model.client)
+        .task { await model.chat.loadFlags(model.client) }
+        // The agent's ui_control theme changes (chatStream.js:95-136).
+        .onChange(of: model.chat.themeRequest) { _, request in
+            switch request {
+            case let .select(name)?: theme.select(name)
+            case let .create(name, colors)?: try? theme.saveCustom(named: name, colors: colors)
+            case nil: return
+            }
+            model.chat.themeRequest = nil
+        }
         // In-text entity links (#session-…, #note-…) open inside the app (chatRenderer.js:1331-1424).
         .environment(\.openURL, OpenURLAction { url in
             guard url.scheme == nil || url.absoluteString.hasPrefix("#"), let frag = url.fragment ?? Optional(url.absoluteString) else {
@@ -203,6 +244,7 @@ struct MessageView: View, Equatable {
     @State private var appeared = false
     @State private var editing: String?
     @State private var confirmDelete = false
+    @State private var vision: Attachment?
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.message == b.message && a.isLast == b.isLast && a.streaming == b.streaming
@@ -216,7 +258,9 @@ struct MessageView: View, Equatable {
                 if user { Spacer(minLength: 80) }
                 VStack(alignment: .leading, spacing: 6) {
                     RoleHeader(message: message, model: model)
-                    if !message.attachments.isEmpty { AttachmentCards(attachments: message.attachments) }
+                    if !message.attachments.isEmpty {
+                        AttachmentCards(attachments: message.attachments, vision: user ? { vision = $0 } : nil)
+                    }
                     if let draft = editing {
                         EditBox(text: draft, send: user ? "Send" : "Save") { new in
                             editing = nil
@@ -245,6 +289,7 @@ struct MessageView: View, Equatable {
             }
         }
         .padding(.vertical, 6)
+        .sheet(item: $vision) { VisionEditor(attachment: $0, message: message.id, model: model) }
         .confirmationDialog("Delete this message?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) { Task { await model.deletePair(message.id) } }
         }
@@ -299,6 +344,7 @@ struct RoleHeader: View {
 /// Rounds (thinking → tool rail → text), images, sources and status notes.
 struct AssistantBody: View {
     @Environment(ThemeStore.self) private var theme
+    @Environment(\.chatLook) private var look
     let message: ChatMessage
     let model: AppModel
     let streaming: Bool
@@ -309,23 +355,34 @@ struct AssistantBody: View {
             if !message.webSources.isEmpty { SourcesBox(sources: message.webSources) }
             ForEach(Array(message.rounds.enumerated()), id: \.offset) { i, round in
                 let live = streaming && i == message.rounds.count - 1
-                if !round.thinking.isEmpty {
+                if let banner = round.banner { NoteView(note: banner) }
+                if !round.thinking.isEmpty, look.showThinking {
                     ThinkingSection(text: round.thinking, time: round.thinkingTime, live: live && round.text.isEmpty)
                 }
                 if !round.tools.isEmpty { ToolTimeline(tools: round.tools) }
                 if !round.text.isEmpty {
                     let split = ThinkSplit.split(round.text)
-                    if !split.thinking.isEmpty { ThinkingSection(text: split.thinking, time: nil, live: false) }
-                    MarkdownView(split.reply).censored(text: split.reply)
+                    if !split.thinking.isEmpty, look.showThinking { ThinkingSection(text: split.thinking, time: nil, live: false) }
+                    let reply = look.textEmojis ? Emoji.textify(split.reply) : split.reply
+                    MarkdownView(reply).censored(text: reply)
                 }
             }
-            if streaming, message.text.isEmpty, !message.rounds.contains(where: { !$0.thinking.isEmpty }) {
+            if streaming, message.text.isEmpty, !(look.showThinking && message.rounds.contains { !$0.thinking.isEmpty }) {
                 let running = message.rounds.last?.tools.last?.running == true
-                if !running { ThinkingDots() }
+                if let r = message.research { ChatResearchStatus(progress: r) }
+                else if !running { WaitingLabel(since: message.timestamp ?? .now, status: message.status) }
             }
-            ForEach(message.images, id: \.self) { ChatImage(path: $0) }
+            ForEach(message.docs, id: \.self) { DocCard(doc: $0, model: model) }
+            ForEach(message.images, id: \.self) { GeneratedImageView(image: $0, model: model) }
+            if !message.findings.isEmpty { FindingsBox(findings: message.findings) }
             if !message.ragSources.isEmpty { RagSourcesBox(sources: message.ragSources) }
-            ForEach(message.notes, id: \.self) { Text($0).font(.ody(11)).italic().foregroundStyle(p.muted) }
+            ForEach(message.notes, id: \.self) { NoteView(note: $0) }
+            if message.pausedMidTask, !streaming {
+                HStack(spacing: 8) {
+                    Text("Paused mid-task").font(.ody(11)).italic().foregroundStyle(p.muted)
+                    OdyButton("▸") { model.continuePausedTask(message.id) }.help("Continue — pick up where it left off")
+                }
+            }
             if let n = message.roundsExhausted {
                 HStack {
                     Text("Reached the \(n)-step limit — not finished.").font(.ody(11)).foregroundStyle(p.muted)
@@ -586,6 +643,8 @@ struct AttachmentCards: View {
     @Environment(ThemeStore.self) private var theme
     @Environment(\.chatClient) private var client
     let attachments: [Attachment]
+    /// Opens the vision/OCR text editor for an image (user turns only).
+    var vision: ((Attachment) -> Void)?
     @State private var preview: Attachment?
 
     var body: some View {
@@ -606,6 +665,17 @@ struct AttachmentCards: View {
                         }
                     }
                     .buttonStyle(.plain).accessibilityLabel("Open \(a.name)")
+                    .overlay(alignment: .topTrailing) {
+                        if let vision {
+                            Button { vision(a) } label: {
+                                Label("Caption", systemImage: "pencil").font(.ody(9))
+                                    .padding(.horizontal, 5).padding(.vertical, 2)
+                                    .background(p.panel.opacity(0.9), in: Capsule())
+                            }
+                            .buttonStyle(.plain).padding(4)
+                            .help("View / edit OCR text")
+                        }
+                    }
                 } else {
                     Button { open(a) } label: {
                         HStack(spacing: 6) {
