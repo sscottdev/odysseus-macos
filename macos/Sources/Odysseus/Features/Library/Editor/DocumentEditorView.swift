@@ -350,6 +350,7 @@ final class DocEditorModel {
         saveTask = Task {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
+            saveTask = nil  // so save() doesn't cancel the task it runs in
             await save()
         }
     }
@@ -357,6 +358,7 @@ final class DocEditorModel {
     /// `force` = the Save button: always cut a new version.
     func save(force: Bool = false) async {
         saveTask?.cancel()
+        saveTask = nil
         guard dirty || force else { return }
         let sent = text
         saving = true
