@@ -96,6 +96,7 @@ struct OdysseusCommands: Commands {
             Button("New Chat") { MainWindow.show(); model.newChat() }.shortcut(keys.shortcut("new_session"))
             Button(model.incognito ? "Leave Incognito" : "New Incognito Chat") { MainWindow.show(); model.toggleIncognito() }
                 .shortcut(keys.shortcut("incognito"))
+            Button("Quick Chat") { QuickChatPanel.shared.toggle() }
             Divider()
             Button("Archived Chats…") { MainWindow.show(); sessions.showArchive = true }
         }

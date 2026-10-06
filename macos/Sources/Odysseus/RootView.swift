@@ -31,7 +31,10 @@ struct RootView: View {
         .task(id: supervisor.state) {
             if supervisor.state == .ready { await model.connect() }
         }
-        .onAppear { MainWindow.open = openWindow }
+        .onAppear {
+            MainWindow.open = openWindow
+            QuickChatPanel.shared.theme = theme
+        }
     }
 }
 

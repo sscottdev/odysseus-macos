@@ -16,6 +16,10 @@ struct OdysseusApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 800)
         .commands { OdysseusCommands(model: delegate.model) }
+
+        MenuBarExtra("Odysseus", systemImage: "sailboat") {
+            MenuBarMenu(supervisor: delegate.supervisor, model: delegate.model)
+        }
     }
 }
 
@@ -23,6 +27,7 @@ struct OdysseusApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let supervisor = BackendSupervisor()
     let model = AppModel()
+    private lazy var integration = MacIntegration(model: model)
     private var sigterm: DispatchSourceSignal?
 
     // A binary run outside a .app bundle (swift build output) launches BackgroundOnly:
@@ -50,7 +55,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.resume()
         sigterm = source
         Task { await supervisor.start() }
+        QuickChatPanel.shared.model = model
+        GlobalHotKey.register { QuickChatPanel.shared.toggle() }
+        NSApp.servicesProvider = integration
+        NSUpdateDynamicServices()
     }
+
+    func applicationWillTerminate(_ notification: Notification) { GlobalHotKey.unregister() }
+
+    // Dock icon click with no window open (closed with ⌘W) brings the main window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { MainWindow.show() }
+        return true
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { integration.dockMenu() }
 
     // Keep serving (the phone companion, browser tabs) after the window closes.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

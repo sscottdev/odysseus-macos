@@ -90,6 +90,7 @@ final class NotificationCenterStore {
             let status = event.payload["status"]?.stringValue ?? "done"
             guard status != "stopped" else { return }
             let name = model?.sessions.first { $0.id == sid }?.name ?? "a chat"
+            guard sid != QuickChatPanel.shared.chat.sessionID else { return }  // the panel shows it live
             let viewing = NSApplication.shared.isActive && model?.feature == .chat && model?.selectedSessionID == sid
             if !viewing { unread.insert(sid) }
             if status == "error" {
