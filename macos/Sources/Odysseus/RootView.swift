@@ -23,6 +23,7 @@ struct RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { ThemeBackdrop(model: model) }
+        .overlay { ToastHost() }
         .foregroundStyle(p.fg)
         .font(.ody(13))
         .preferredColorScheme(theme.isLight ? .light : .dark)
