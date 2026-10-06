@@ -1,4 +1,5 @@
 import AppKit
+import OdysseusKit
 import SwiftUI
 
 /// Picks what the window shows: backend start-up, first-run setup, login, or the app.
@@ -89,27 +90,42 @@ struct AuthView: View {
     @State private var totp = ""
     @State private var needsTotp = false
     @State private var busy = false
+    /// login.html sign-up mode, offered when the admin opened sign-up (status.signup_enabled).
+    @State private var signingUp = false
+    @State private var policy: AuthPolicy?
+
+    private var newAccount: Bool { creatingAdmin || signingUp }
 
     var body: some View {
         let p = theme.palette
         VStack(spacing: 22) {
             BrandMark()
             VStack(alignment: .leading, spacing: 10) {
-                Text(creatingAdmin ? "Create the admin account" : (needsTotp ? "Two-factor code" : "Sign in"))
+                Text(creatingAdmin ? "Create the admin account" : needsTotp ? "Two-factor code" : signingUp ? "Create an account" : "Sign in")
                     .font(.ody(13, .semibold))
                 if needsTotp {
                     OdyField("6-digit code", text: $totp)
                 } else {
                     OdyField("Username", text: $username)
                     OdyField("Password", text: $password, secure: true)
-                    if creatingAdmin { OdyField("Confirm password", text: $confirm, secure: true) }
+                    if newAccount { OdyField("Confirm password", text: $confirm, secure: true) }
                 }
                 if let error = model.authError ?? mismatch {
                     Text(error).font(.ody(11)).foregroundStyle(p.accent)
                 }
-                OdyButton(creatingAdmin ? "Create account" : "Sign in", prominent: true, action: submit)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(!canSubmit)
+                HStack {
+                    if !creatingAdmin, !needsTotp, policy?.signupEnabled == true {
+                        Button(signingUp ? "Have an account? Sign in" : "No account? Sign up") {
+                            signingUp.toggle()
+                            confirm = ""
+                            model.authError = nil
+                        }
+                        .buttonStyle(.plain).font(.ody(11)).foregroundStyle(p.accent)
+                    }
+                    Spacer()
+                    OdyButton(newAccount ? "Create account" : "Sign in", prominent: true, action: submit)
+                        .disabled(!canSubmit)
+                }
             }
             .padding(18)
             .frame(width: 320)
@@ -118,17 +134,27 @@ struct AuthView: View {
             .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
             .onSubmit(submit)
         }
+        .task { policy = try? await model.client.authPolicy() }
     }
 
+    /// login.html:448-468 checks before sending.
     private var mismatch: String? {
-        creatingAdmin && !confirm.isEmpty && confirm != password ? "Passwords don't match." : nil
+        guard newAccount, !needsTotp else { return nil }
+        if !confirm.isEmpty && confirm != password { return "Passwords don't match." }
+        if signingUp, let min = policy?.passwordMinLength, !password.isEmpty, password.count < min {
+            return "Password must be at least \(min) characters."
+        }
+        if signingUp, (policy?.reservedUsernames ?? []).contains(username.trimmingCharacters(in: .whitespaces).lowercased()) {
+            return "This username is reserved."
+        }
+        return nil
     }
 
     /// Shared by the button and Return, so Return can't submit a half-filled form.
     private var canSubmit: Bool {
         if busy { return false }
         if needsTotp { return !totp.isEmpty }
-        return !username.isEmpty && !password.isEmpty && (!creatingAdmin || confirm == password)
+        return !username.isEmpty && !password.isEmpty && (!newAccount || (confirm == password && mismatch == nil))
     }
 
     private func submit() {
@@ -137,6 +163,9 @@ struct AuthView: View {
         Task {
             if creatingAdmin {
                 await model.setup(username: username, password: password)
+            } else if signingUp {
+                needsTotp = await model.signup(username: username, password: password)
+                signingUp = false
             } else {
                 needsTotp = await model.login(username: username, password: password,
                                               totp: needsTotp ? totp : nil)

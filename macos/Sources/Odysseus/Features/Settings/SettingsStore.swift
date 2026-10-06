@@ -68,7 +68,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .addedModels: ["models", "configured", "provider", "endpoint"]
         case .ai: ["ai", "defaults", "model", "vision", "image", "tts", "stt"]
         case .search: ["search", "research", "provider"]
-        case .integrations: ["integrations", "connections", "services"]
+        case .integrations: ["integrations", "connections", "services", "vault", "password", "bitwarden"]
         case .email: ["email", "imap", "smtp", "oauth"]
         case .reminders: ["reminders", "notifications", "alerts"]
         case .appearance: ["appearance", "theme", "font", "density", "peek"]

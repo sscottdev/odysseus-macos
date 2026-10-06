@@ -85,6 +85,19 @@ final class AppModel {
         } catch { authError = Self.describe(error) }
     }
 
+    /// login.html sign-up: create the account (never an admin), then sign in with it.
+    @discardableResult
+    func signup(username: String, password: String) async -> Bool {
+        authError = nil
+        do {
+            try await client.signup(username: username, password: password)
+        } catch {
+            authError = Self.describe(error)
+            return false
+        }
+        return await login(username: username, password: password, totp: nil)
+    }
+
     /// Returns true when the server asks for a 2FA code.
     @discardableResult
     func login(username: String, password: String, totp: String?) async -> Bool {
