@@ -1,0 +1,60 @@
+name: macOS app
+
+# The native SwiftUI app (macos/), its API package (swift/OdysseusKit) and the
+# bundling script. Packaging also runs when Python requirements change, since a
+# new native wheel can break signing.
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - "macos/**"
+      - "swift/OdysseusKit/**"
+      - "scripts/macos/**"
+      - "requirements.txt"
+      - ".github/workflows/macos-app.yml"
+  pull_request:
+    paths:
+      - "macos/**"
+      - "swift/OdysseusKit/**"
+      - "scripts/macos/**"
+      - "requirements.txt"
+      - ".github/workflows/macos-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift:
+    name: Swift build and tests
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OdysseusKit
+        run: swift test --package-path swift/OdysseusKit
+      - name: App
+        run: swift test --package-path macos
+
+  package:
+    name: Bundle and sign (ad-hoc)
+    runs-on: macos-26
+    needs: swift
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Odysseus.app and DMG
+        run: scripts/macos/build-app.sh
+      - name: Bundled backend imports without writing to the bundle
+        run: |
+          export ODYSSEUS_DATA_DIR="$RUNNER_TEMP/odysseus-data" ODYSSEUS_LOG_DIR="$RUNNER_TEMP/odysseus-logs"
+          export ODYSSEUS_BUNDLED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+          cd dist/Odysseus.app/Contents/Resources/app
+          ../python/bin/python3 -c "import app"
+          codesign --verify --deep --strict ../../..

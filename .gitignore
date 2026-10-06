@@ -120,3 +120,7 @@ compound.config.json
 *.error.log
 _scratch/
 /odysseus/
+
+# SwiftPM build output (macos/, swift/*)
+.build/
+.swiftpm/
