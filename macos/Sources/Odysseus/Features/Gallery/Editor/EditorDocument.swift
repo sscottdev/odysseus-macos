@@ -97,11 +97,12 @@ enum EditorRaster {
         return ctx.makeImage()!
     }
 
-    /// Gaussian blur keeping the image's size; edges fade to transparent like a canvas `blur()` filter.
-    static func blurred(_ image: CGImage, radius: Double) -> CGImage {
+    /// Gaussian blur keeping the image's size. Edges fade to transparent like a canvas `blur()`
+    /// filter, unless `clamp` extends the border pixels (for opaque greyscale masks).
+    static func blurred(_ image: CGImage, radius: Double, clamp: Bool = false) -> CGImage {
         guard radius > 0.05 else { return image }
         let input = CIImage(cgImage: image)
-        let out = input.applyingGaussianBlur(sigma: radius).cropped(to: input.extent)
+        let out = (clamp ? input.clampedToExtent() : input).applyingGaussianBlur(sigma: radius).cropped(to: input.extent)
         return ci.createCGImage(out, from: input.extent, format: .RGBA8, colorSpace: space) ?? image
     }
 

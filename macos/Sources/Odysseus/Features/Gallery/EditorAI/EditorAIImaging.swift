@@ -65,19 +65,19 @@ enum EditorAIImaging {
 
     /// Feathered full shape of the pasted layers: where harmonize may shift colour.
     static func bodyMask(_ foreground: CGImage, feather: Int) -> CGImage {
-        EditorRaster.blurred(opaque(foreground), radius: Double(feather))
+        EditorRaster.blurred(opaque(foreground), radius: Double(feather), clamp: true)
     }
 
     /// Feathered band along the pasted layers' edges: where harmonize's seam fix redraws.
     static func seamMask(_ foreground: CGImage, feather: Int) -> CGImage {
-        let blurred = EditorRaster.pixels(EditorRaster.blurred(opaque(foreground), radius: Double(feather)))
+        let blurred = EditorRaster.pixels(EditorRaster.blurred(opaque(foreground), radius: Double(feather), clamp: true))
         let (w, h) = (foreground.width, foreground.height)
         var px = [UInt8](repeating: 255, count: w * h * 4)
         for i in 0..<(w * h) {
             let wt = UInt8(max(0, 255 - abs(Int(blurred[i * 4]) - 128) * 2))
             px[i * 4] = wt; px[i * 4 + 1] = wt; px[i * 4 + 2] = wt
         }
-        return EditorRaster.blurred(EditorRaster.image(pixels: px, width: w, height: h), radius: Double(max(2, feather / 4)))
+        return EditorRaster.blurred(EditorRaster.image(pixels: px, width: w, height: h), radius: Double(max(2, feather / 4)), clamp: true)
     }
 
     /// Inpaint buffer the model fills around the brush (web padPx).

@@ -21,7 +21,7 @@ final class EditorModel {
     var aiTool = EditorAITool.inpaint
 
     // Brush / eraser / mask brush (web: state.brushSize, brushOpacity…)
-    var color = CGColor(red: 0.878, green: 0.424, blue: 0.459, alpha: 1)
+    var color = CGColor(srgbRed: 0.878, green: 0.424, blue: 0.459, alpha: 1)
     var brushSize = 8.0
     var brushOpacity = 100.0
     var brushFlow = 100.0
@@ -404,7 +404,7 @@ final class EditorModel {
     }
 
     /// Server masks are white-selected / black-unselected; the editor's are alpha.
-    static func alphaFromLuminance(_ image: CGImage) -> CGImage {
+    nonisolated static func alphaFromLuminance(_ image: CGImage) -> CGImage {
         // Premultiplied red = luminance × alpha, exactly the coverage wanted.
         let px = EditorRaster.pixels(image)
         let alpha = (0..<(image.width * image.height)).map { px[$0 * 4] }
