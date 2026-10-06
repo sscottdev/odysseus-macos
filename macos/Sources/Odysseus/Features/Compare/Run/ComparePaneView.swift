@@ -222,16 +222,16 @@ private struct PaneMessage: View {
                         Text(run.namesHidden ? "AI" : run.names[index]).font(.ody(10, .semibold)).lineLimit(1)
                     }
                 }
-                if !message.thinking.isEmpty { ThinkingSection(text: message.thinking) }
+                if !message.thinking.isEmpty { ThinkingSection(text: message.thinking, time: nil, live: isLast && pane.running) }
                 if !message.tools.isEmpty { ToolTimeline(tools: message.tools) }
                 if user {
                     Text(message.text).font(.ody(12)).textSelection(.enabled)
                 } else if !message.text.isEmpty {
-                    MarkdownText(message.text).font(.ody(12))
+                    MarkdownView(message.text).font(.ody(12))
                 } else if isLast, message.error == nil, message.tools.isEmpty {
                     placeholder(pane)
                 }
-                if let ask = message.approval, isLast { askCard(ask, pane: pane) }
+                if let ask = message.ask, isLast { askCard(ask, pane: pane) }
                 if let error = message.error {
                     Text("Error: " + error).font(.ody(11)).foregroundStyle(p.accent).textSelection(.enabled)
                 }

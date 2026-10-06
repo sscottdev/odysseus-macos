@@ -67,7 +67,7 @@ final class EmailInboxModel {
         accounts = (try? await client.emailAccounts()) ?? []
         // Keep the remembered account if it still exists, else the server default.
         if !accounts.contains(where: { $0.id == accountID }) {
-            setAccountID((accounts.first { $0.isDefault == true } ?? accounts.first)?.id)
+            setAccountID((accounts.first { $0.isDefault } ?? accounts.first)?.id)
         }
     }
 

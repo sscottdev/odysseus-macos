@@ -22,8 +22,6 @@ struct CookbookDownloadsView: View {
         .background(theme.palette.bg)
         .task {
             dl.client = model.client
-            if let s = ProcessInfo.processInfo.environment["SCRATCH_DL_INPUT"] { dl.input = s } // SCRATCH
-            if ProcessInfo.processInfo.environment["SCRATCH_DL_GO"] != nil { Task { try? await Task.sleep(for: .seconds(4)); await dl.start() } } // SCRATCH
             await dl.loadCached()
             while !Task.isCancelled {
                 await dl.poll()

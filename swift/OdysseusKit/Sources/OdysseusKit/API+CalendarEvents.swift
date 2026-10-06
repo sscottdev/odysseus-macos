@@ -50,13 +50,6 @@ public struct CalendarCollection: Decodable, Sendable, Hashable, Identifiable {
 }
 
 /// A saved CalDAV account; the server never returns the password.
-public struct CalDAVAccount: Decodable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var url: String
-    public var username: String
-    public var hasPassword: Bool?
-}
 
 public struct CalDAVTestResult: Decodable, Sendable {
     public var ok: Bool
@@ -154,12 +147,6 @@ extension OdysseusClient {
 
     // MARK: CalDAV accounts
 
-    public func caldavAccounts() async throws -> [CalDAVAccount] {
-        struct Reply: Decodable { var accounts: [CalDAVAccount] }
-        let reply: Reply = try await getJSON("api/calendar/config/accounts")
-        return reply.accounts
-    }
-
     private struct AccountBody: Encodable { var label, url, username, password: String }
 
     /// The server requires a password on add.
@@ -177,9 +164,6 @@ extension OdysseusClient {
                                             body: AccountBody(label: label, url: url, username: username, password: password))
     }
 
-    public func deleteCalDAVAccount(id: String) async throws {
-        try await call("api/calendar/config/accounts/\(id)", method: "DELETE")
-    }
 
     /// PROPFIND probe. With an empty password and an `accountID`, the server uses the saved one.
     public func testCalDAV(url: String, username: String, password: String, accountID: String? = nil) async throws -> CalDAVTestResult {

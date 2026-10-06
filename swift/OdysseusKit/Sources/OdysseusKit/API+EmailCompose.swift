@@ -15,7 +15,7 @@ public struct EmailComposeError: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? { message }
 }
 
-/// `GET /api/email/read/{uid}`; only what compose uses.
+/// `GET /api/email/read/{uid}`.
 public struct EmailMessage: Decodable, Sendable, Equatable {
     public var uid: String?
     public var folder: String?
@@ -29,41 +29,21 @@ public struct EmailMessage: Decodable, Sendable, Equatable {
     public var references: String?
     public var body: String?
     public var bodyHtml: String?
-    public var attachments: [EmailAttachmentInfo]?
+    public var attachments: [EmailAttachment]?
+    public var attachmentsDeferred: Bool?
+    /// The provider refused the \Seen store; the message stays unread.
+    public var markSeenFailed: Bool?
     public var senderSignature: String?
     public var error: String?
 
     public init(uid: String? = nil, folder: String? = nil, messageId: String? = nil, subject: String? = nil,
                 fromName: String? = nil, fromAddress: String? = nil, to: String? = nil, cc: String? = nil,
                 date: String? = nil, references: String? = nil, body: String? = nil, bodyHtml: String? = nil,
-                attachments: [EmailAttachmentInfo]? = nil, senderSignature: String? = nil) {
+                attachments: [EmailAttachment]? = nil, senderSignature: String? = nil) {
         self.uid = uid; self.folder = folder; self.messageId = messageId; self.subject = subject
         self.fromName = fromName; self.fromAddress = fromAddress; self.to = to; self.cc = cc
         self.date = date; self.references = references; self.body = body; self.bodyHtml = bodyHtml
         self.attachments = attachments; self.senderSignature = senderSignature
-    }
-}
-
-public struct EmailAttachmentInfo: Codable, Sendable, Equatable {
-    public var index: Int
-    public var filename: String
-    public var size: Int?
-    public init(index: Int, filename: String, size: Int? = nil) { self.index = index; self.filename = filename; self.size = size }
-}
-
-/// `GET /api/email/accounts` row.
-public struct EmailAccount: Decodable, Sendable, Identifiable, Equatable {
-    public var id: String
-    public var name: String?
-    public var isDefault: Bool?
-    public var fromAddress: String?
-    public var imapUser: String?
-    public var smtpHost: String?
-    public var displayName: String?
-
-    public var label: String {
-        if let name, !name.isEmpty { return name }
-        return fromAddress ?? imapUser ?? id
     }
 }
 
@@ -407,12 +387,6 @@ extension OdysseusClient {
         let msg: EmailMessage = try await getJSON("api/email/read/\(ref.uid)", query: query)
         if let error = msg.error { throw EmailComposeError(error) }
         return msg
-    }
-
-    public func emailAccounts() async throws -> [EmailAccount] {
-        struct Reply: Decodable { var accounts: [EmailAccount] }
-        let reply: Reply = try await getJSON("api/email/accounts")
-        return reply.accounts
     }
 
     /// Up to 10 contacts whose name or email contains `query`.

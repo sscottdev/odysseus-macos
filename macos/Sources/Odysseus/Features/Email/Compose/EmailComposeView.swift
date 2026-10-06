@@ -146,7 +146,7 @@ struct EmailComposeScreen: View {
                 ComposeFieldRow("From") {
                     Picker("From", selection: $compose.draft.accountID) {
                         ForEach(compose.accounts) { a in
-                            Text(a.fromAddress.map { "\(a.label) <\($0)>" } ?? a.label).tag(Optional(a.id))
+                            Text(a.fromAddress.isEmpty ? a.label : "\(a.label) <\(a.fromAddress)>").tag(Optional(a.id))
                         }
                     }
                     .labelsHidden().pickerStyle(.menu).font(.ody(12)).fixedSize()

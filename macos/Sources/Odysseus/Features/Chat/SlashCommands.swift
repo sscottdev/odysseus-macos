@@ -212,7 +212,7 @@ enum SlashCommands {
             default:
                 let all = (try? await c.memories()) ?? []
                 await reply(all.isEmpty ? "No memories yet." : all.prefix(40).map {
-                    "- [\($0["category"]?.stringValue ?? "fact")] `\(($0["id"]?.stringValue ?? "").prefix(8))` — \($0["text"]?.stringValue ?? "")"
+                    "- [\($0.category ?? "fact")] `\($0.id.prefix(8))` — \($0.text)"
                 }.joined(separator: "\n"))
             }
         case "note", "n", "todo", "td":

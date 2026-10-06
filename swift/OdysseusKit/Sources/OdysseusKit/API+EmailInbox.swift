@@ -10,19 +10,6 @@ public struct EmailError: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? { message }
 }
 
-public struct EmailAccount: Decodable, Sendable, Identifiable, Hashable {
-    public var id: String
-    public var name: String?
-    public var isDefault: Bool?
-    public var fromAddress: String?
-    public var imapUser: String?
-
-    /// Chip label (emailLibrary.js `_renderAccountsStrip`).
-    public var label: String {
-        [name, fromAddress, imapUser].compactMap { $0 }.first { !$0.isEmpty } ?? "account"
-    }
-}
-
 /// One row of `/api/email/list`.
 public struct EmailSummary: Decodable, Sendable, Identifiable, Hashable {
     public var uid: String
@@ -78,23 +65,12 @@ public struct EmailAttachment: Decodable, Sendable, Identifiable, Hashable {
     public var isInline: Bool?
     public var contentId: String?
     public var id: Int { index }
-}
 
-/// `/api/email/read/{uid}`.
-public struct EmailMessage: Decodable, Sendable {
-    public var subject: String?
-    public var fromName: String?
-    public var fromAddress: String?
-    public var to: String?
-    public var cc: String?
-    public var date: String?
-    public var messageId: String?
-    public var body: String?
-    public var bodyHtml: String?
-    public var attachments: [EmailAttachment]?
-    public var attachmentsDeferred: Bool?
-    /// The provider refused the \Seen store; the message stays unread.
-    public var markSeenFailed: Bool?
+    public init(index: Int, filename: String, contentType: String? = nil, size: Int? = nil,
+                isInline: Bool? = nil, contentId: String? = nil) {
+        self.index = index; self.filename = filename; self.contentType = contentType
+        self.size = size; self.isInline = isInline; self.contentId = contentId
+    }
 }
 
 /// `/api/email/unread-state`, the cheap poll behind the sidebar dot.

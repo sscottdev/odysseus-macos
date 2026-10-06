@@ -42,7 +42,7 @@ struct EmailInboxView: View {
                 if !inbox.accounts.isEmpty {
                     PickerMenu(title: inbox.activeAccount?.label ?? "Account", help: "Account") {
                         ForEach(inbox.accounts) { a in
-                            Button(a.label + (a.isDefault == true ? " (default)" : "")) {
+                            Button(a.label + (a.isDefault ? " (default)" : "")) {
                                 Task { await inbox.selectAccount(a.id) }
                             }
                         }

@@ -220,7 +220,7 @@ final class CompareRun {
         tasks[id] = nil
         panes[i].status = status
         if let start = panes[i].startedAt { panes[i].elapsed = Date.now.timeIntervalSince(start) }
-        let awaitingChoice = panes[i].messages.last?.approval != nil
+        let awaitingChoice = panes[i].messages.last?.ask != nil
         if status == .done, badge, parallel, !awaitingChoice {
             finishOrder += 1
             if finishOrder == 1 { panes[i].fastest = true }
@@ -228,23 +228,7 @@ final class CompareRun {
     }
 
     static func apply(_ event: ChatEvent, to m: inout ChatMessage) {
-        switch event {
-        case let .delta(s): m.text += s
-        case let .thinking(s): m.thinking += s
-        case let .toolStart(t): m.tools.append(ToolCall(tool: t.tool, command: t.command))
-        case let .toolOutput(t):
-            if let i = m.tools.lastIndex(where: { $0.tool == t.tool && $0.running }) {
-                m.tools[i].output = t.output
-                m.tools[i].exitCode = t.exitCode
-                m.tools[i].running = false
-            } else {
-                m.tools.append(ToolCall(tool: t.tool, command: t.command, output: t.output,
-                                        exitCode: t.exitCode, running: false))
-            }
-        case let .approvalRequired(ask), let .askUser(ask): m.approval = ask
-        case let .error(message, _): m.error = message
-        case .usage, .toolProgress, .agentStep, .messageSaved, .done, .unknown: break
-        }
+        _ = m.apply(event)
     }
 
     // MARK: Pane actions
@@ -279,7 +263,7 @@ final class CompareRun {
     /// Answers a pane's approval card or agent question and continues that pane only.
     func answer(_ id: UUID, ask: ChatEvent.AskUser, option: ChatEvent.AskUser.Option) {
         guard let i = index(id), !panes[i].running else { return }
-        if let m = panes[i].messages.lastIndex(where: { $0.approval != nil }) { panes[i].messages[m].approval = nil }
+        if let m = panes[i].messages.lastIndex(where: { $0.ask != nil }) { panes[i].messages[m].ask = nil }
         var approval: ToolApproval?
         var message = option.label
         if let aid = ask.approvalID, let value = option.value, let decision = ToolApproval.Decision(rawValue: value) {

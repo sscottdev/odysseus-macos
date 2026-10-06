@@ -88,8 +88,8 @@ struct FitRow: View {
                     if let s = HWFit.quantSuffix(row) {
                         Text("(\(s))").foregroundStyle(p.muted).lineLimit(1).help("\(row.quant ?? "") — full storage format")
                     }
-                    if row.isMoe == true { Badge(text: "MoE") }
-                    if row.isImageGen { Badge(text: "IMG", accent: true) }
+                    if row.isMoe == true { FitBadge(text: "MoE") }
+                    if row.isImageGen { FitBadge(text: "IMG", accent: true) }
                     if store.isDownloaded(row) { DownloadedDot() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,7 +130,7 @@ struct FitRow: View {
     private func truncated(_ s: String) -> String { s.count > 9 ? String(s.prefix(9)) + "…" : s }
 }
 
-private struct Badge: View {
+private struct FitBadge: View {
     let text: String
     var accent = false
     @Environment(ThemeStore.self) private var theme
@@ -164,7 +164,7 @@ struct ModelDetailPanel: View {
                     Text("(\([source.kind, row.quant ?? ""].filter { !$0.isEmpty }.joined(separator: " ")))")
                         .font(.ody(10)).foregroundStyle(p.muted)
                 }
-                Badge(text: backend.label)
+                FitBadge(text: backend.label)
                 if store.isDownloaded(row) { Text("● downloaded").font(.ody(10)).foregroundStyle(p.accent) }
                 Spacer()
                 OdyIconButton(symbol: "doc.on.doc", label: "Copy repo id") { Pasteboard.copy(source.repo) }

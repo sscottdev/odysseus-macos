@@ -65,7 +65,7 @@ struct ComparePrintView: View {
                     Text(entry.name).font(.ody(13, .semibold))
                     if let metrics = entry.metrics { Text(metrics).font(.ody(9)).foregroundStyle(.secondary) }
                     Divider()
-                    Text(entry.text.isEmpty ? AttributedString("(no response)") : MarkdownText.attributed(entry.text))
+                    Text(entry.text.isEmpty ? AttributedString("(no response)") : ((try? AttributedString(markdown: entry.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)))
                         .font(.ody(10)).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

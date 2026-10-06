@@ -317,11 +317,6 @@ extension OdysseusClient {
         try await postJSON("api/memory/add", ["text": text, "category": "fact", "source": "user"])
     }
 
-    public func memories() async throws -> [JSONValue] {
-        let r: JSONValue = try await getJSON("api/memory")
-        return r["memory"]?.arrayValue ?? []
-    }
-
     public func searchMemories(_ q: String) async throws -> [JSONValue] {
         let r: JSONValue = try await sendForm("api/memory/search", fields: [("query", q)])
         return r["memories"]?.arrayValue ?? []

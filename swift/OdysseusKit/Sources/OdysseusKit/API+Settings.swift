@@ -23,7 +23,7 @@ public struct SearchTestResult: Decodable, Sendable {
 }
 
 /// Row of GET /api/email/accounts (routes/email_routes.py:5604).
-public struct EmailAccount: Decodable, Sendable, Identifiable {
+public struct EmailAccount: Decodable, Sendable, Identifiable, Hashable {
     public var id: String
     public var name: String
     public var isDefault: Bool
@@ -45,6 +45,11 @@ public struct EmailAccount: Decodable, Sendable, Identifiable {
     /// The reminders "Send from" picker only lists accounts that can send.
     public var canSend: Bool {
         !smtpHost.isEmpty && !smtpUser.isEmpty && (hasSmtpPassword || oauthProvider == "google")
+    }
+
+    /// Chip / picker label (emailLibrary.js `_renderAccountsStrip`).
+    public var label: String {
+        [name, fromAddress, imapUser].first { !$0.isEmpty } ?? id
     }
 }
 
@@ -85,7 +90,7 @@ public struct IntegrationPreset: Decodable, Sendable {
 }
 
 /// GET /api/calendar/config/accounts row (routes/calendar_routes.py:889).
-public struct CalDAVAccount: Decodable, Sendable, Identifiable {
+public struct CalDAVAccount: Decodable, Sendable, Hashable, Identifiable {
     public var id: String
     public var label: String
     public var url: String
@@ -168,11 +173,6 @@ extension OdysseusClient {
 
     // MARK: Email accounts (routes/email_routes.py:5604-6000)
 
-    public func emailAccounts() async throws -> [EmailAccount] {
-        struct Reply: Decodable { var accounts: [EmailAccount] }
-        let reply: Reply = try await getJSON("api/email/accounts")
-        return reply.accounts
-    }
 
     /// Create (id nil) or update. `body` carries the form's snake_case keys.
     public func saveEmailAccount(id: String?, _ body: [String: JSONValue]) async throws -> SaveReply {

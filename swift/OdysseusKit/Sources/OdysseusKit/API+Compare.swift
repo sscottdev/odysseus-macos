@@ -62,12 +62,4 @@ extension OdysseusClient {
                                               body: Body(models: [Target(endpointId: endpointID, model: model)]))
         return reply.results.first
     }
-
-    /// `POST /api/compare/record`: stores a vote for the scoreboard (web: vote.js _saveVote).
-    /// `winner` is a model display name or `"tie"`.
-    public func recordCompareVote(prompt: String, models: [String], winner: String, isBlind: Bool) async throws {
-        struct Body: Encodable { var prompt: String; var models: [String]; var winner: String; var isBlind: Bool }
-        let _: Ignored = try await sendJSON("api/compare/record",
-                                            body: Body(prompt: prompt, models: models, winner: winner, isBlind: isBlind))
-    }
 }

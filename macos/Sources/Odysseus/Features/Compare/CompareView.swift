@@ -43,7 +43,6 @@ struct CompareView: View {
         }
         .onChange(of: model.endpoints.count) { run.endpoints = model.endpoints }
         .onDisappear { run.teardown() }
-        .onChange(of: run.isStreaming, initial: true) { if prompt.isEmpty, !run.isStreaming, let p = ProcessInfo.processInfo.environment["CMP_PROMPT"] { prompt = p } } // TEMP-TEST
     }
 
     // MARK: Toolbar (web: compare header bar + selector toggles)
@@ -151,7 +150,7 @@ struct CompareView: View {
                 }
                 .accessibilityLabel("Prompt for all models")
                 .padding(.vertical, 7)
-            SendButton(streaming: run.isStreaming, enabled: canSend || run.isStreaming) {
+            CompareSendButton(streaming: run.isStreaming, enabled: canSend || run.isStreaming) {
                 run.isStreaming ? run.stopAll() : submit()
             }
             .help(run.isStreaming ? "Stop all models" : "Send to all models")

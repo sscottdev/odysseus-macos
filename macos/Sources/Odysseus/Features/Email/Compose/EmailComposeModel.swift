@@ -52,7 +52,7 @@ final class EmailComposeModel {
         }
     }
 
-    var myAddresses: [String] { accounts.flatMap { [$0.fromAddress ?? "", $0.imapUser ?? ""] }.filter { !$0.isEmpty } }
+    var myAddresses: [String] { accounts.flatMap { [$0.fromAddress, $0.imapUser] }.filter { !$0.isEmpty } }
     var canReplyAll: Bool { kind == .reply && source.map { EmailCompose.hasOtherRecipients($0, mine: myAddresses) } == true }
     var busy: Bool { sending || savingDraft || uploads > 0 }
     var hasOwnText: Bool { !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -80,7 +80,7 @@ final class EmailComposeModel {
                 }
             } else {
                 pristine = EmailComposeDraft()
-                pristine.accountID = accounts.first { $0.isDefault == true }?.id
+                pristine.accountID = accounts.first { $0.isDefault }?.id
             }
             if let saved = Self.stored(pristine.storageKey) {
                 draft = saved
