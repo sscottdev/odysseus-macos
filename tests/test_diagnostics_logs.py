@@ -13,10 +13,10 @@ diag = pytest.importorskip("routes.diagnostics_routes")
 
 
 def _client_with_admin_gate(monkeypatch, gate, tmp_path=None):
-    """Mount the diagnostics router with a mock require_admin and DATA_DIR."""
+    """Mount the diagnostics router with a mock require_admin and LOG_DIR."""
     monkeypatch.setattr(diag, "require_admin", gate)
     if tmp_path:
-        monkeypatch.setattr(diag, "DATA_DIR", str(tmp_path))
+        monkeypatch.setattr(diag, "LOG_DIR", str(tmp_path / "logs"))
 
     app = FastAPI()
     app.include_router(diag.setup_diagnostics_routes(

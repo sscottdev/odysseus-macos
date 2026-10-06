@@ -17,16 +17,19 @@ close / navigation / refresh). It does NOT survive a server restart.
 import asyncio
 import json
 import logging
+import time
 import uuid
 from typing import AsyncGenerator, Dict, Optional
+
+from src.event_bus import publish
 
 logger = logging.getLogger(__name__)
 
 
 class _Run:
-    __slots__ = ("buffer", "subscribers", "status", "task", "evict_task", "run_id")
+    __slots__ = ("buffer", "subscribers", "status", "task", "evict_task", "run_id", "owner", "started_at")
 
-    def __init__(self) -> None:
+    def __init__(self, owner: Optional[str] = None) -> None:
         self.buffer: list = []          # ordered SSE event strings (replay log)
         self.subscribers: set = set()   # one asyncio.Queue per connected client
         self.status: str = "running"    # running | done | error | stopped
@@ -35,6 +38,8 @@ class _Run:
         # Stable across every subscription/replay of this exact detached run.
         # The browser uses it to make local cost accounting replay-idempotent.
         self.run_id: str = uuid.uuid4().hex
+        self.owner = owner
+        self.started_at: str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 _RUNS: Dict[str, _Run] = {}
@@ -172,7 +177,7 @@ async def _drain(session_id: str, run: _Run, agen: AsyncGenerator[str, None],
         _schedule_evict(session_id, run)
 
 
-def start(session_id: str, agen: AsyncGenerator[str, None]) -> _Run:
+def start(session_id: str, agen: AsyncGenerator[str, None], owner: Optional[str] = None) -> _Run:
     """Start a detached run draining `agen` for a session. If a run is already in
     flight for this session (e.g. a rapid double-send), it's cancelled first."""
     prev = _RUNS.get(session_id)
@@ -191,10 +196,25 @@ def start(session_id: str, agen: AsyncGenerator[str, None]) -> _Run:
             prev_task = prev.task   # new run awaits this before it starts writing
         if prev.evict_task and not prev.evict_task.done():
             prev.evict_task.cancel()
-    run = _Run()
+    run = _Run(owner)
     _RUNS[session_id] = run
     run.task = asyncio.create_task(_drain(session_id, run, agen, prev_task))
+    publish(owner, {"type": "chat_run_started", "session_id": session_id, "run_id": run.run_id})
+    # A done-callback fires exactly once, even for a task cancelled before
+    # _drain ever ran (start() has already marked that one "stopped").
+    run.task.add_done_callback(lambda _t: publish(owner, {
+        "type": "chat_run_finished", "session_id": session_id,
+        "run_id": run.run_id, "status": run.status,
+    }))
     return run
+
+
+def active_runs() -> list:
+    """(owner, summary) for every running run; callers apply owner scoping."""
+    return [
+        (r.owner, {"session_id": sid, "run_id": r.run_id, "started_at": r.started_at, "status": r.status})
+        for sid, r in list(_RUNS.items()) if r.status == "running"
+    ]
 
 
 async def subscribe(

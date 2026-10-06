@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional
 
 from src.constants import AUTH_FILE
+from src.owner_identity import owner_key
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ async def _handle_event(event_name: str, owner: Optional[str] = None):
     from core.database import SessionLocal, ScheduledTask
 
     resolved_owner = _resolve_event_owner(owner)
+    publish(resolved_owner, {"type": event_name})
     db = SessionLocal()
     try:
         filters = [
@@ -117,3 +119,46 @@ async def _handle_event(event_name: str, owner: Optional[str] = None):
         logger.exception(f"Error handling event '{event_name}'")
     finally:
         db.close()
+
+
+# ── /api/events: per-connection fan-out for native clients ──
+# Separate from the scheduler's drain-on-read notification list the web UI
+# polls; every subscriber gets its own copy of each event it may see.
+_subscribers: set = set()  # {(owner_key or "", loop, asyncio.Queue)}
+
+
+def _offer(q: asyncio.Queue, event: dict) -> None:
+    try:
+        q.put_nowait(event)
+    except asyncio.QueueFull:
+        pass  # ponytail: a stalled client drops events; it re-syncs over REST
+
+
+def publish(owner: Optional[str], event: dict) -> None:
+    """Send `event` to subscribers allowed to see `owner`'s events. Never raises;
+    safe from any thread. A subscriber with no owner (single-user modes, where
+    require_user returns "") sees everything; ownerless events reach only them."""
+    key = owner_key(owner) or ""
+    for sub_owner, loop, q in list(_subscribers):
+        if sub_owner and sub_owner != key:
+            continue
+        try:
+            loop.call_soon_threadsafe(_offer, q, event)
+        except RuntimeError:  # subscriber's loop already closed
+            pass
+
+
+async def stream(owner: Optional[str], keepalive: float = 15.0):
+    """SSE body: one JSON frame per event, a comment ping when idle."""
+    sub = (owner_key(owner) or "", asyncio.get_running_loop(), asyncio.Queue(maxsize=256))
+    _subscribers.add(sub)
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(sub[2].get(), keepalive)
+            except asyncio.TimeoutError:
+                yield ": ping\n\n"
+                continue
+            yield f"data: {json.dumps(event, default=str)}\n\n"
+    finally:
+        _subscribers.discard(sub)

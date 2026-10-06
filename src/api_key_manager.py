@@ -16,6 +16,10 @@ class APIKeyManager:
         
     def get_or_create_key(self) -> bytes:
         """Get or create encryption key for API keys"""
+        env_key = os.environ.get("ODYSSEUS_API_KEY_KEY")
+        if env_key:
+            Fernet(env_key.encode())  # same check the file key gets on use
+            return env_key.encode()
         if os.path.exists(self.key_file):
             # Older versions wrote .key with the process umask (often 0o644,
             # i.e. group/world-readable). Re-restrict on read so existing

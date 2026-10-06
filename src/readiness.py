@@ -6,10 +6,13 @@ writable, and storage is local-first. Served by ``GET /api/ready`` and suitable
 for an orchestrator readiness probe (200 only when every critical check passes).
 """
 
+import logging
 import os
 import uuid
 from datetime import datetime
 from typing import Dict
+
+logger = logging.getLogger(__name__)
 
 
 def check_readiness() -> Dict[str, object]:
@@ -30,8 +33,11 @@ def check_readiness() -> Dict[str, object]:
         with engine.connect() as conn:
             conn.execute(sql_text("SELECT 1"))
         checks["database"] = {"ok": True}
-    except Exception as e:
-        checks["database"] = {"ok": False, "error": str(e)}
+    except Exception:
+        # /api/ready is unauthenticated: log details, never return them (a DB
+        # error can carry the DSN; the data dir path names the local user).
+        logger.warning("readiness: database check failed", exc_info=True)
+        checks["database"] = {"ok": False}
 
     # Data directory present and writable — home must be able to hold its own data.
     try:
@@ -40,9 +46,10 @@ def check_readiness() -> Dict[str, object]:
         with open(probe, "w", encoding="utf-8") as fh:
             fh.write("ok")
         os.remove(probe)
-        checks["data_dir"] = {"ok": True, "path": DATA_DIR}
-    except Exception as e:
-        checks["data_dir"] = {"ok": False, "error": str(e)}
+        checks["data_dir"] = {"ok": True}
+    except Exception:
+        logger.warning("readiness: data dir check failed", exc_info=True)
+        checks["data_dir"] = {"ok": False}
 
     # Local-first: storage stays on the home machine (informational, never fatal).
     local_first = (

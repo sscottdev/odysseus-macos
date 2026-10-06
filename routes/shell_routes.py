@@ -1798,11 +1798,16 @@ def setup_shell_routes() -> APIRouter:
         if pip_name not in known:
             return {"ok": False, "error": f"Unknown package: {pip_name}"}
         cmd = [_sys.executable, "-m", "pip", "install", pip_name]
+        if os.environ.get("ODYSSEUS_BUNDLED") == "1":
+            # The bundled interpreter is read-only; app.py puts this on sys.path.
+            from src.constants import DATA_DIR
+            cmd += ["--target", os.path.join(DATA_DIR, "site-packages")]
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode == 0:
+            importlib.invalidate_caches()
             return {"ok": True, "output": stdout.decode()[-200:]}
         return {"ok": False, "error": stderr.decode()[-300:]}
 

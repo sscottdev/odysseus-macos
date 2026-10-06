@@ -415,14 +415,19 @@ class TaskScheduler:
         notifications and prevent cross-tenant drain. `body` is the result
         text — populated when output_target='notification' so the client can
         show a rich browser Notification, not just a toast."""
-        self._pending_notifications.append({
+        note = {
             "task_name": task_name,
             "status": status,
             "task_id": task_id,
             "owner": owner,
             "body": (body[:500] + "…") if body and len(body) > 500 else body,
             "timestamp": _utcnow().isoformat() + "Z",
-        })
+        }
+        self._pending_notifications.append(note)
+        # Native clients get a copy over /api/events; the list above still
+        # drains on read for the web UI's poll.
+        from src.event_bus import publish
+        publish(owner, {"type": "task_notification", **{k: v for k, v in note.items() if k != "owner"}})
         # Cap at 50 to avoid unbounded growth
         if len(self._pending_notifications) > 50:
             self._pending_notifications = self._pending_notifications[-50:]

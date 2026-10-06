@@ -35,6 +35,12 @@ _fernet: Fernet | None = None
 
 
 def _load_or_create_key() -> bytes:
+    # The macOS app hands over a Keychain-held key; validate it as a Fernet key
+    # here because some callers use the raw bytes as an HMAC key, never Fernet.
+    env_key = os.environ.get("ODYSSEUS_APP_KEY")
+    if env_key:
+        Fernet(env_key.encode())
+        return env_key.encode()
     if _KEY_PATH.exists():
         return _KEY_PATH.read_bytes()
     _KEY_PATH.parent.mkdir(parents=True, exist_ok=True)

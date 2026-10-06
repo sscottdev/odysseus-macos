@@ -45,17 +45,22 @@ from dotenv import load_dotenv
 # "﻿AUTH_ENABLED" instead of "AUTH_ENABLED", so AUTH_ENABLED=false (etc.)
 # is silently ignored and the user is unexpectedly forced to log in (issue #142).
 # utf-8-sig reads plain UTF-8 (no BOM) identically, so this is safe everywhere.
+# A data-dir .env (e.g. the macOS app's read-only bundle keeps config out of
+# the code dir) loads first; load_dotenv never overrides, so it wins.
+if os.environ.get("ODYSSEUS_DATA_DIR"):
+    load_dotenv(os.path.join(os.environ["ODYSSEUS_DATA_DIR"], ".env"), encoding="utf-8-sig")
 load_dotenv(encoding="utf-8-sig")
 
 import asyncio
 import logging
 import secrets
+import signal
 from datetime import datetime, timezone
 from typing import Dict
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -89,7 +94,14 @@ from starlette.responses import RedirectResponse
 
 # ========= LOGGING =========
 import logging.handlers
-from core.constants import DATA_DIR
+from core.constants import DATA_DIR, LOG_DIR
+
+# Bundled (read-only .app) runs install runtime packages into the data dir;
+# appended so the bundled copies of shared deps still win.
+if os.environ.get("ODYSSEUS_BUNDLED") == "1":
+    _bundled_site = os.path.join(DATA_DIR, "site-packages")
+    os.makedirs(_bundled_site, exist_ok=True)
+    sys.path.append(_bundled_site)
 
 _root_logger = logging.getLogger()
 _root_logger.setLevel(logging.INFO)
@@ -104,7 +116,7 @@ _console_h.setFormatter(_formatter)
 _root_logger.addHandler(_console_h)
 
 try:
-    _log_dir = os.path.join(DATA_DIR, "logs")
+    _log_dir = LOG_DIR
     os.makedirs(_log_dir, exist_ok=True)
     _log_file = os.path.join(_log_dir, "app.log")
 
@@ -271,6 +283,7 @@ if AUTH_ENABLED:
         "/api/auth/settings",
         "/api/auth/integrations/presets",
         "/api/health",
+        "/api/ready",
         "/api/version",
         "/login",
     }
@@ -996,6 +1009,17 @@ async def readiness_check() -> JSONResponse:
     result = check_readiness()
     return JSONResponse(status_code=200 if result.get("ready") else 503, content=result)
 
+@app.get("/api/events")
+async def events_stream(request: Request) -> StreamingResponse:
+    """Non-draining SSE feed of the caller's events for native clients."""
+    from src.auth_helpers import require_user
+    from src.event_bus import stream
+    return StreamingResponse(
+        stream(require_user(request)),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
+
 @app.get("/api/runtime")
 async def runtime_info() -> Dict[str, object]:
     in_docker = os.path.exists("/.dockerenv")
@@ -1017,6 +1041,27 @@ async def runtime_info() -> Dict[str, object]:
     }
 
 # ========= LIFECYCLE =========
+
+async def _parent_watchdog(pid: int, interval: float = 2.0):
+    """SIGTERM ourselves (uvicorn's graceful shutdown) once the launching app
+    is gone, so a crashed or force-quit parent never leaves an orphan server."""
+    # getppid() only proves anything if `pid` really was our parent at start
+    # (a non-exec launcher wrapper would otherwise trip it immediately).
+    was_parent = os.getppid() == pid
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            os.kill(pid, 0)
+            alive = not (was_parent and os.getppid() != pid)
+        except ProcessLookupError:
+            alive = False
+        except PermissionError:
+            alive = True  # exists but isn't ours to signal
+        if not alive:
+            logger.warning("Parent process %s exited; shutting down", pid)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
+
 
 @asynccontextmanager
 async def _lifespan(app):
@@ -1055,6 +1100,10 @@ async def _startup_event():
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])
     app.state._startup_tasks = _startup_tasks
+    # Native app launch: die with the parent. Not on Windows, where
+    # os.kill(pid, 0) would TerminateProcess the parent instead of probing it.
+    if os.getenv("ODYSSEUS_PARENT_PID") and os.name != "nt":
+        _startup_tasks.append(asyncio.create_task(_parent_watchdog(int(os.environ["ODYSSEUS_PARENT_PID"]))))
     if upload_cleanup_func:
         upload_cleanup_task = asyncio.create_task(upload_cleanup_func())
     # Always-on monitor that auto-continues the agent when a background bash

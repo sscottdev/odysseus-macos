@@ -48,6 +48,7 @@ from src.auth_helpers import (
     require_chat_api_token_scope,
 )
 from routes.session_routes import _verify_session_owner
+from src.owner_identity import owner_key
 from routes.document_helpers import _owner_session_filter
 from core.database import SessionLocal, get_session_mode, set_session_mode
 from core.database import Session as DBSession, ChatMessage as DBChatMessage
@@ -2622,7 +2623,7 @@ def setup_chat_routes(
         if compare_mode:
             return StreamingResponse(_safe_stream(), media_type="text/event-stream")
 
-        _detached_run = agent_runs.start(session, _safe_stream())
+        _detached_run = agent_runs.start(session, _safe_stream(), owner=effective_user(request))
         return StreamingResponse(
             agent_runs.subscribe(session, _detached_run),
             media_type="text/event-stream",
@@ -2644,6 +2645,15 @@ def setup_chat_routes(
             media_type="text/event-stream",
             headers={"X-Odysseus-Run-Id": _active_run.run_id},
         )
+
+    # ------------------------------------------------------------------ #
+    # GET /api/chat/runs — the caller's detached runs still in flight
+    # ------------------------------------------------------------------ #
+    @router.get("/api/chat/runs")
+    async def chat_runs(request: Request) -> List[Dict[str, Any]]:
+        caller = owner_key(effective_user(request))
+        # No caller identity = single-user mode, which sees every run.
+        return [r for o, r in agent_runs.active_runs() if not caller or owner_key(o) == caller]
 
     # ------------------------------------------------------------------ #
     # POST /api/chat/stop — cancel a detached run (Stop button). Closing the SSE

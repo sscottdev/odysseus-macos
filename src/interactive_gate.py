@@ -68,6 +68,9 @@ _PASSIVE_EXACT_PATHS = {
     "/api/email/urgency-state",
     # UI idle poll sibling of urgency-state; must not pre-empt background tasks.
     "/api/email/unread-state",
+    # Native-app event stream and its run-list sync; connecting isn't user activity.
+    "/api/events",
+    "/api/chat/runs",
 }
 
 _PASSIVE_PREFIXES = (
