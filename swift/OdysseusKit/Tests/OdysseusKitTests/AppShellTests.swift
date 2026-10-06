@@ -71,3 +71,24 @@ final class ShellStub: URLProtocol {
         #expect(q.contains(.init(name: "limit", value: "20")))
     }
 }
+
+/// Companion pairing shares ShellStub, so it lives in the same serialized suite.
+extension SessionsTests {
+    @Test func pairPostsJSONFormatAndBuildsPayload() async throws {
+        ShellStub.reply(#"""
+        {"host":"192.168.4.80","port":7900,"token":"ody_abc/def","token_id":"45ad077a",
+         "hosts":["192.168.4.80","10.0.0.2"],"payload":{"v":1,"host":"192.168.4.80","port":7900,"token":"ody_abc/def"},"qr":null}
+        """#)
+        let p = try await client.pairCompanion()
+        #expect(ShellStub.last?.0.httpMethod == "POST")
+        #expect(ShellStub.last?.0.url?.path == "/api/companion/pair")
+        #expect(ShellStub.last?.0.url?.query == "format=json")
+        #expect(p.tokenId == "45ad077a")
+        #expect(p.hosts.count == 2)
+        let decoded = try JSONDecoder().decode([String: JSONValue].self, from: Data(p.payload(host: "10.0.0.2").utf8))
+        #expect(decoded["host"]?.stringValue == "10.0.0.2")
+        #expect(decoded["port"] == .number(7900))
+        #expect(decoded["token"]?.stringValue == "ody_abc/def")
+        #expect(decoded["v"] == .number(1))
+    }
+}
