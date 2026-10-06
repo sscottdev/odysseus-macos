@@ -27,7 +27,8 @@ struct EditorSlider: View {
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(p.tint(7), in: .rect(cornerRadius: 4))
             }
-            Slider(value: $value, in: range, step: step, onEditingChanged: onEditingChanged).controlSize(.mini).tint(p.accent)
+            Slider(value: Binding(get: { value }, set: { value = step > 0 ? ($0 / step).rounded() * step : $0 }),
+                   in: range, onEditingChanged: onEditingChanged).controlSize(.mini).tint(p.accent)
                 .accessibilityLabel(label).accessibilityValue(format(value))
         }
     }

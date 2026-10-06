@@ -122,15 +122,15 @@ private struct EditorPixels: View {
                     let painting = stroke != nil && layer.id == doc.activeLayerID && mask.id == layer.activeMaskID
                     guard mask.visible || painting else { continue }
                     ctx.drawLayer { l in
-                        l.opacity = 0.45
-                        l.draw(Image(decorative: mask.image, scale: 1).interpolation(sharp ? .none : .high), in: full)
-                        if painting, var s = stroke {
-                            s.color = CGColor(gray: 1, alpha: 1)
-                            if !s.erase { s.alpha = 1; s.blur = 0 }
-                            Self.draw(s, in: &l, zoom: z)
+                        l.clipToLayer { m in
+                            m.draw(Image(decorative: mask.image, scale: 1).interpolation(sharp ? .none : .high), in: full)
+                            if painting, var s = stroke {
+                                s.color = CGColor(gray: 1, alpha: 1)
+                                if !s.erase { s.alpha = 1; s.blur = 0 }
+                                Self.draw(s, in: &m, zoom: z)
+                            }
                         }
-                        l.blendMode = .sourceIn
-                        l.fill(Path(full), with: .color(tint))
+                        l.fill(Path(full), with: .color(tint.opacity(0.45)))
                     }
                 }
             }
@@ -173,10 +173,8 @@ private struct EditorOverlay: View {
             let dash = StrokeStyle(lineWidth: 1, dash: [4, 3])
             if let sel = editor.selection, editor.selectionVisible {
                 ctx.drawLayer { l in
-                    l.opacity = 0.3
-                    l.draw(Image(decorative: sel.mask, scale: 1), in: full)
-                    l.blendMode = .sourceIn
-                    l.fill(Path(full), with: .color(p.accent))
+                    l.clipToLayer { m in m.draw(Image(decorative: sel.mask, scale: 1), in: full) }
+                    l.fill(Path(full), with: .color(p.accent.opacity(0.3)))
                 }
                 if sel.outline.count >= 3 {
                     var path = Path()

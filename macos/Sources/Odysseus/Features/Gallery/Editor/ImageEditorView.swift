@@ -50,7 +50,7 @@ private struct EditorScreen: View {
                 Rectangle().fill(p.border).frame(width: 1)
                 EditorCanvasArea(editor: editor)
                 Rectangle().fill(p.border).frame(width: 1)
-                EditorSidePanel(model: model, editor: editor).frame(width: 240)
+                EditorSidePanel(model: model, editor: editor).frame(width: 256)
             }
         }
         .background(p.bg)

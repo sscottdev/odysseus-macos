@@ -135,8 +135,8 @@ struct ImageEditorAIPanel: View {
                          help: "How much the AI redraws inside the mask. 0.9–1.0 adds or replaces an object, 0.6–0.8 changes material or colour, 0.3–0.5 for subtle touch-ups.") {
                 String(format: "%.2f", $0)
             }
+            runButton("Generate", busy: "Generating", prominent: true) { await inpaint(.generate) }
             HStack(spacing: 4) {
-                runButton("Generate", busy: "Generating", prominent: true) { await inpaint(.generate) }
                 runButton("Remove", busy: "Removing") { await inpaint(.remove) }
                 runButton("Outpaint", busy: "Outpainting") { await inpaint(.outpaint) }
             }
@@ -230,7 +230,7 @@ struct ImageEditorAIPanel: View {
                 Text(error.message).font(.ody(10)).foregroundStyle(p.fg).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if let pkg = error.missingPackage {
-                    EditorButton(title: "Install \(pkg) in Cookbook", symbol: "shippingbox") { model.feature = .cookbook }
+                    EditorButton(title: "Install \(pkg)", symbol: "shippingbox") { model.feature = .cookbook }
                         .help("Opens Cookbook → Dependencies. Save your edit first: leaving the gallery closes the editor.")
                 } else if error.needsImageServer {
                     EditorButton(title: "Open Cookbook", symbol: "book") { model.feature = .cookbook }
