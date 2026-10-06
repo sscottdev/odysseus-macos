@@ -157,3 +157,25 @@ async def test_export_is_owner_scoped(routes):
     with pytest.raises(HTTPException) as e:
         await export(_req("alice"), doc_id, format="md")
     assert e.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pdf_import_works_with_auth_disabled(monkeypatch, tmp_path):
+    """require_privilege returns "" with auth off; the upload must still be found
+    again by the import-pdf owner check (it 500'd with 'Saved PDF could not be located')."""
+    import src.database as sdb
+    from src.upload_handler import UploadHandler
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setattr(droutes, "SessionLocal", _TS)
+    monkeypatch.setattr(io_routes, "SessionLocal", _TS)
+    monkeypatch.setattr(sdb, "SessionLocal", _TS)
+    handler = UploadHandler(str(tmp_path), str(tmp_path / "uploads"))
+    router = io_routes.setup_document_io_routes(droutes.setup_document_routes(MagicMock(), handler))
+    import_doc = next(r.endpoint for r in router.routes if r.path == "/api/documents/import")
+    req = _req(None)
+    req.client = SimpleNamespace(host="127.0.0.1")
+    pdf = io_routes.text_to_pdf("# Brochure\n\nhello pdf")
+    doc = await import_doc(req, file=_upload("brochure.pdf", pdf), session_id=None)
+    assert doc["title"] == "brochure"
+    assert 'pdf_source upload_id="' in doc["current_content"]
