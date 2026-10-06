@@ -160,6 +160,8 @@ public struct ServeGPUProbe: Decodable, Sendable, Equatable {
     public var backend: String?
     public var source: String?
     public var error: String?
+
+    public init(ok: Bool? = nil, gpus: [GPU]? = nil, error: String? = nil) { self.ok = ok; self.gpus = gpus; self.error = error }
 }
 
 struct ShellExecResult: Decodable, Sendable { var stdout: String?; var stderr: String?; var exitCode: Int? }

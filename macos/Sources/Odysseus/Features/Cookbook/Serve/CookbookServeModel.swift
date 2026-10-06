@@ -476,7 +476,7 @@ final class CookbookServeModel {
 
     /// Read-modify-write on cookbook state: re-read first so changes another
     /// client made in the meantime aren't clobbered.
-    private func mutateState(_ change: (inout [String: JSONValue]) -> Void) async {
+    func mutateState(_ change: (inout [String: JSONValue]) -> Void) async {
         if let fresh = try? await client.cookbookStateJSON() { state = fresh }
         var st = state.objectValue ?? [:]
         change(&st)

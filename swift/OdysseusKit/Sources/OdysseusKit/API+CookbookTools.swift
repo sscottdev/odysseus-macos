@@ -291,7 +291,7 @@ extension OdysseusClient {
     }
 
     /// Clears the cached llama.cpp build so the next serve recompiles (optionally pulling source first).
-    public func cookbookRebuildEngine(host: String, sshPort: String, updateSource: Bool) async throws -> CookbookOKReply {
+    public func cookbookRebuildEngine(host: String, sshPort: String, updateSource: Bool) async throws -> InstallReply {
         struct Body: Encodable { var engine = "llamacpp"; var remoteHost: String?; var sshPort: String?; var updateSource: Bool }
         return try await sendJSON("api/cookbook/rebuild-engine", body: Body(remoteHost: host.isEmpty ? nil : host,
                                                                            sshPort: sshPort.isEmpty ? nil : sshPort, updateSource: updateSource))

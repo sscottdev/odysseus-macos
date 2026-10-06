@@ -21,6 +21,8 @@ struct CookbookDepsView: View {
     @State private var openRecipes: Set<String> = []
     @State private var cachedModels: [String] = []
     @State private var flash: String?
+    /// Pending llama.cpp rebuild confirmation: true = also update the source.
+    @State private var rebuild: Bool?
 
     private var server: DiagServer? { servers.first { $0.host == serverHost } }
 
@@ -56,6 +58,21 @@ struct CookbookDepsView: View {
                     .onAppear { scroll(to: pkgs, proxy) }
                 }
             }
+        }
+        .confirmationDialog(rebuild == true ? "Update llama.cpp source and rebuild?" : "Rebuild llama.cpp?",
+                            isPresented: Binding(get: { rebuild != nil }, set: { if !$0 { rebuild = nil } }),
+                            titleVisibility: .visible) {
+            Button(rebuild == true ? "Update + rebuild" : "Rebuild") {
+                let update = rebuild == true, s = server
+                start("llama_cpp", update ? "Updating llama.cpp source" : "Clearing llama.cpp build") { run in
+                    await run.once {
+                        try await model.client.cookbookRebuildEngine(host: s?.host ?? "", sshPort: s?.port ?? "", updateSource: update)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes the Cookbook-built llama-server on \(server?.label ?? "this machine"). Re-launch the serve task to rebuild it.")
         }
         .task {
             servers = (try? await model.client.diagnosisServers()) ?? []
@@ -147,6 +164,16 @@ struct CookbookDepsView: View {
                         stream(pkg.name, "Reinstalling \(pkg.name)", pipCommand(pip, force: true))
                     }
                     .help("Force-reinstall \(pkg.name) (pulls a matching torch)")
+                }
+                if pkg.isInstalled, pkg.name == "llama_cpp" {
+                    Menu {
+                        Button("Rebuild") { rebuild = false }
+                        Button("Update source + rebuild") { rebuild = true }
+                    } label: {
+                        Text("Rebuild").font(.ody(11))
+                    }
+                    .menuStyle(.button).fixedSize()
+                    .help("Clear the cached llama.cpp build so the next serve recompiles (picks up CUDA/HIP if now present)")
                 }
                 if let missing = pkg.buildDepsMissing, !missing.isEmpty {
                     DiagButton(title: "Install build deps", busy: runs[pkg.name]?.running == true) {

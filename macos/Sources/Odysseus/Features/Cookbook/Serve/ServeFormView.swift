@@ -18,6 +18,11 @@ struct ServeForm: View {
     @State private var confirmed = CookbookServeModel.Overrides()
     @State private var replaceTask: ServeTask?
     @State private var autoLaunch = false
+    @State private var probe: ServeGPUProbe?
+    @State private var probing = false
+    @State private var profile: ServeProfiles?
+    @State private var fitNote: String?
+    @State private var estimating = false
 
     /// Every checkbox field, so saved state can turn flags off as well as on.
     static let allFlags = [
@@ -89,7 +94,22 @@ struct ServeForm: View {
                     OdyField("~/venv or conda-env", text: bind("venv"))
                 }
                 field("Port", "HTTP port for the API server") { OdyField("8000", text: bind("port")) }
-                if !llamaCPU { field("GPUs", "Toggle which GPUs to use") { gpuButtons } }
+                if !llamaCPU {
+                    field("GPUs", "Toggle which GPUs to use") {
+                        HStack(spacing: 6) {
+                            gpuButtons
+                            if probing { ProgressView().controlSize(.mini) } else {
+                                OdyIconButton(symbol: "gauge.with.dots.needle.50percent", label: "Probe GPUs") {
+                                    Task { await probeGPUs() }
+                                }
+                                .help("Probe GPU memory and the processes using it")
+                            }
+                        }
+                    }
+                }
+            }
+            if let probe, !llamaCPU {
+                GPUProbeList(probe: probe, target: model.target, client: model.client) { await probeGPUs() }
             }
             if on("llamacpp", "ollama") && cached.runnableGGUFs.count > 1 {
                 field("GGUF File", "Choose the exact GGUF artifact to serve from this cached model folder.") {
@@ -105,7 +125,15 @@ struct ServeForm: View {
                         field("TP", "Tensor Parallelism — split model across N GPUs") { menu("tp", ["1", "2", "4", "8"].map { ($0, $0) }) }
                     }
                     field("Context", backend == "mlx" ? "MLX-LM has no context flag; this maps to --max-tokens." : "Max tokens per request.") {
-                        OdyField("8192", text: bind("ctx"))
+                        HStack(spacing: 4) {
+                            OdyField("8192", text: bind("ctx"))
+                            if estimating { ProgressView().controlSize(.mini) } else {
+                                OdyIconButton(symbol: "wand.and.stars", label: "Estimate the context that fits") {
+                                    Task { await estimateContext() }
+                                }
+                                .help("Size the context to this model and the selected GPUs' memory")
+                            }
+                        }
                     }
                     if on("vllm", "sglang") {
                         field("Max Seqs", "Maximum concurrent requests. Lower = less memory.") { OdyField("4", text: bind("max_seqs")) }
@@ -113,6 +141,7 @@ struct ServeForm: View {
                     }
                 }
             }
+            if let fitNote { Text(fitNote).font(.ody(10)).foregroundStyle(p.muted).fixedSize(horizontal: false, vertical: true) }
             if on("diffusers", "mlx_image") { diffusionSettings }
 
             disclosure("Advanced", isOn: $advanced) { advancedSection }
@@ -120,6 +149,8 @@ struct ServeForm: View {
 
             HStack(spacing: 8) {
                 OdyButton("Cancel") { withAnimation(Motion.fast) { model.expanded = nil } }
+                ServePresetsControl(model: model, cached: cached, fields: f, command: command,
+                                    manual: manualCommand != nil, apply: applyPreset)
                 Spacer()
                 if launching { ProgressView().controlSize(.small) }
                 OdyButton(launching ? "Launching…" : (replaceTask == nil ? "Launch" : "Relaunch"), prominent: true) {
@@ -330,6 +361,46 @@ struct ServeForm: View {
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
+    }
+
+    // MARK: GPU probe, context fit, presets
+
+    private func probeGPUs() async {
+        probing = true
+        defer { probing = false }
+        let t = model.target
+        do { probe = try await model.client.serveGPUs(host: t.host, sshPort: t.sshPort) }
+        catch { probe = ServeGPUProbe(ok: false, gpus: [], error: AppModel.describe(error)) }
+    }
+
+    /// Web `_runContextAuto`: fetch the model/hardware profile, estimate, apply, clamp to the trained limit.
+    private func estimateContext() async {
+        estimating = true
+        defer { estimating = false }
+        let t = model.target
+        if profile == nil {
+            profile = try? await model.client.serveProfiles(model: cached.repoId, modelPath: f["model_path"], host: t.host, sshPort: t.sshPort)
+        }
+        let fit = CookbookTools.contextFit(Self.fitInputs(cached, fields: f, profile: profile), fields: f,
+                                           system: profile?.system?.error == nil ? profile?.system : nil)
+        if let ctx = fit?.ctx {
+            f["ctx"] = String(ctx)
+            fitNote = "Auto \(ctx.formatted()) · \(fit?.reason ?? "")"
+        } else {
+            fitNote = fit?.reason ?? profile?.modelProbeError.flatMap { $0.isEmpty ? nil : $0 }
+                ?? "No context estimate for this engine."
+        }
+        if let cap = profile?.modelCtxMax, cap > 0, let v = Int(f["ctx"]), v > cap { f["ctx"] = String(cap) }
+    }
+
+    private func applyPreset(_ p: ServePreset) {
+        var next = p.fields["backend"].isEmpty || p.fields["backend"] == f["backend"] ? f
+            : model.defaults(for: cached, backend: p.fields["backend"])
+        for (k, v) in p.fields.text where !k.hasPrefix("_") { next[k] = v }
+        for k in Self.allFlags { next.set(k, p.fields.on(k)) }
+        f = next
+        manualCommand = p.manualCommand
+        model.notice = ("Loaded \"\(p.label)\"", false)
     }
 
     // MARK: Launch
