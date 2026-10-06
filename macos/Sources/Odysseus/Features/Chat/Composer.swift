@@ -451,6 +451,10 @@ struct PresetSheet: View {
     @State private var p = CustomPreset()
     @State private var tab = 0
     @State private var templates: [PresetTemplate] = []
+    /// The saved persona last loaded into the form (Delete targets it).
+    @State private var loaded: PresetTemplate?
+    @State private var confirmDelete = false
+    @State private var expanding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -458,21 +462,31 @@ struct PresetSheet: View {
             Picker("", selection: $tab) { Text("Character").tag(0); Text("Inject").tag(1) }
                 .pickerStyle(.segmented).labelsHidden()
             if tab == 0 {
-                if !templates.isEmpty {
-                    Menu("Load saved persona…") {
-                        ForEach(templates) { t in
-                            Button(t.name) {
-                                p.name = t.name
-                                p.systemPrompt = t.systemPrompt ?? ""
-                                p.temperature = t.temperature ?? 1
-                                p.maxTokens = t.maxTokens ?? 0
+                HStack(spacing: 8) {
+                    if !templates.isEmpty {
+                        Menu(loaded?.name ?? "Load saved persona…") {
+                            ForEach(templates) { t in
+                                Button(t.name) {
+                                    loaded = t
+                                    p.name = t.name
+                                    p.systemPrompt = t.systemPrompt ?? ""
+                                    p.temperature = t.temperature ?? 1
+                                    p.maxTokens = t.maxTokens ?? 0
+                                }
                             }
                         }
+                        .font(.ody(11)).fixedSize()
                     }
-                    .font(.ody(11)).fixedSize()
+                    if loaded != nil { OdyButton("Delete") { confirmDelete = true } }
+                    Spacer()
+                    OdyButton(expanding ? "Expanding..." : "Expand") { expand() }
+                        .disabled(expanding || (p.name.isEmpty && p.systemPrompt.isEmpty))
+                        .help("AI expand — turn your notes into a full system prompt")
                 }
                 OdyField("Character name", text: $p.name)
                 OdyTextArea("System prompt", text: $p.systemPrompt, minHeight: 120)
+                    .opacity(expanding ? 0.3 : 1)
+                    .overlay { if expanding { ProgressView("Expanding").font(.ody(11)) } }
             } else {
                 SectionHeader("Prefix (before each message)")
                 OdyTextArea("e.g. Answer in French:", text: $p.injectPrefix, minHeight: 50)
@@ -503,15 +517,58 @@ struct PresetSheet: View {
                     on.enabled = true
                     on.temperature = min(2, max(0, on.temperature))
                     if tab == 1, model.preset?.isActive != true { on.name = ""; on.systemPrompt = "" }
-                    Task { await model.savePreset(on); dismiss() }
+                    let template = templates.first { $0.name == on.name }
+                    Task {
+                        await model.savePreset(on)
+                        // A named persona is also kept as a saved template (presets.js:746-896).
+                        if !on.name.isEmpty {
+                            try? await model.client.savePresetTemplate(
+                                id: template?.id ?? "", name: on.name, systemPrompt: on.systemPrompt,
+                                temperature: on.temperature, maxTokens: on.maxTokens)
+                        }
+                        dismiss()
+                    }
                 }
             }
         }
         .padding(20).frame(width: 480)
+        .confirmationDialog("Delete \"\(loaded?.name ?? "")\"?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) { deleteLoaded() }
+        }
         .task {
             p = model.preset ?? CustomPreset()
             if p.name.isEmpty, let c = p.characterName { p.name = c }
             templates = (try? await model.client.presetTemplates()) ?? []
+        }
+    }
+
+    /// POST /api/presets/expand with the current model (presets.js:103-158).
+    private func expand() {
+        expanding = true
+        Task {
+            defer { expanding = false }
+            do {
+                p.systemPrompt = try await model.client.expandPreset(name: p.name, prompt: p.systemPrompt,
+                                                                    model: model.model?.name ?? "")
+            } catch { model.notify(AppModel.describe(error)) }
+        }
+    }
+
+    /// Deletes the loaded template; if it's the active persona, that turns off too (presets.js:236-266).
+    private func deleteLoaded() {
+        guard let t = loaded else { return }
+        Task {
+            do {
+                try await model.client.deletePresetTemplate(id: t.id)
+                templates.removeAll { $0.id == t.id }
+                loaded = nil
+                if model.preset?.isActive == true, model.preset?.name == t.name {
+                    var off = model.preset ?? CustomPreset()
+                    off.enabled = false
+                    await model.savePreset(off)
+                }
+                p = CustomPreset()
+            } catch { model.notify(AppModel.describe(error)) }
         }
     }
 }

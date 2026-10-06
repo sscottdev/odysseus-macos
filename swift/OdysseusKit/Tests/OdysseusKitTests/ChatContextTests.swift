@@ -1,9 +1,40 @@
+import Foundation
+import Synchronization
 import Testing
 @testable import OdysseusKit
 
+/// Own stub so this suite runs in parallel with the others.
+final class ChatContextStub: URLProtocol {
+    static let state = Mutex<(reply: Data, sent: [(String, Data)])>((Data(), []))
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+                body.append(buf, count: n)
+            }
+            stream.close()
+        }
+        let line = "\(request.httpMethod ?? "GET") \(request.url!.path())"
+        let reply = Self.state.withLock { s in s.sent.append((line, body)); return s.reply }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: reply)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 /// Form fields for cross-area context, research and RAG (static/js/chat.js:1830-1931),
 /// and the document events of a chat stream.
-@Suite struct ChatContextTests {
+@Suite(.serialized) struct ChatContextTests {
     private func fields(_ change: (inout ChatRequest) -> Void) -> [String: String] {
         var r = ChatRequest(sessionID: "s1", message: "hi")
         change(&r)
@@ -67,5 +98,56 @@ import Testing
         let e = event(#"{"type": "tool_output", "tool": "create_document", "output": "ok", "exit_code": 0, "doc_id": "d2", "document_title": "T", "document_version": 1}"#)
         #expect(e.docEvent == .update(.init(docID: "d2", title: "T", language: nil, content: nil, version: 1)))
         #expect(event(#"{"type": "tool_output", "tool": "bash", "output": "ok"}"#).docEvent == nil)
+    }
+
+    // MARK: Persona templates and vision text
+
+    let client: OdysseusClient = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChatContextStub.self]
+        return OdysseusClient(baseURL: URL(string: "http://odysseus.test:7860")!, configuration: config)
+    }()
+
+    private func stub(_ json: String) { ChatContextStub.state.withLock { $0 = (Data(json.utf8), []) } }
+    private var sent: [(String, [String: Any])] {
+        ChatContextStub.state.withLock { $0.sent }.map { ($0.0, (try? JSONSerialization.jsonObject(with: $0.1) as? [String: Any]) ?? [:]) }
+    }
+
+    @Test func saveTemplateSendsSnakeCaseBody() async throws {
+        // routes/preset_routes.py:18-23, 56-64
+        stub(#"{"success": true, "template": {"id": "user-1"}}"#)
+        try await client.savePresetTemplate(id: "", name: "Pirate", systemPrompt: "Arr", temperature: 0.7, maxTokens: 0)
+        let (line, body) = try #require(sent.last)
+        #expect(line == "POST /api/presets/templates")
+        #expect(body["system_prompt"] as? String == "Arr")
+        #expect(body["max_tokens"] as? Int == 0)
+        #expect(body["id"] as? String == "")
+    }
+
+    @Test func templateFailureMessageSurfaces() async {
+        stub(#"{"success": false, "message": "Failed to save template"}"#)
+        await #expect(throws: ServerMessage.self) {
+            try await client.deletePresetTemplate(id: "user-1")
+        }
+        #expect(sent.last?.0 == "DELETE /api/presets/templates/user-1")
+    }
+
+    @Test func expandReturnsPrompt() async throws {
+        stub(#"{"success": true, "prompt": "You are a pirate."}"#)
+        #expect(try await client.expandPreset(name: "Pirate", prompt: "", model: "m") == "You are a pirate.")
+        stub(#"{"success": false, "message": "Nothing to expand"}"#)
+        do { _ = try await client.expandPreset(name: "", prompt: "", model: "m"); Issue.record("no throw") }
+        catch { #expect(error.localizedDescription == "Nothing to expand") }
+    }
+
+    @Test func visionTextRoundTrip() async throws {
+        // routes/upload_routes.py:451-524
+        stub(#"{"text": "A cat on a mat", "cached": true}"#)
+        #expect(try await client.visionText(uploadID: "u1") == "A cat on a mat")
+        stub(#"{"ok": true}"#)
+        try await client.setVisionText(uploadID: "u1", text: "A dog")
+        let (line, body) = try #require(sent.last)
+        #expect(line == "PUT /api/upload/u1/vision")
+        #expect(body["text"] as? String == "A dog")
     }
 }
