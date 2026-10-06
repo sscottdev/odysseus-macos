@@ -38,7 +38,10 @@ struct EmailLibraryView: View {
         }
         .background(p.bg)
         .overlay(alignment: .bottom) { toastView }
-        .task { await store.start() }
+        .task {
+            wireWindows()
+            await store.start()
+        }
         .sheet(item: $compose) { c in
             EmailComposeView(model: model, replyToMessageID: c.uid, forward: c.forward)
                 .frame(minWidth: 620, minHeight: 520)
@@ -371,6 +374,21 @@ struct EmailLibraryView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
+    /// "Open in new tab/window" and attachment → document open outside this pane.
+    private func wireWindows() {
+        let model = model, store = store, theme = theme
+        store.openDetached = { m, tab in
+            OdyWindows.present(m.subject.emailLibNonEmpty ?? "(no subject)", tab: tab, size: CGSize(width: 760, height: 680), theme: theme) {
+                EmailLibraryDetachedReader(model: model, store: store, message: m)
+            }
+        }
+        store.openDocument = { id in
+            OdyWindows.present("Document", tab: true, size: CGSize(width: 860, height: 720), theme: theme) {
+                DocumentEditorView(model: model, documentID: id).background(theme.palette.bg)
+            }
+        }
+    }
+
     // MARK: Content
 
     @ViewBuilder private var content: some View {
@@ -634,6 +652,11 @@ struct EmailLibMessageMenu: View {
         let sent = EmailLibrary.isSent(store.folderFor(m))
         if !inReader {
             Button("Open", systemImage: "envelope.open", action: open)
+        }
+        if let detach = store.openDetached {
+            Button("Open in New Tab", systemImage: "plus.square.on.square") { detach(m, true) }
+            Button("Open in New Window", systemImage: "macwindow.badge.plus") { detach(m, false) }
+            Divider()
         }
         Button("Reply", systemImage: "arrowshape.turn.up.left") { compose(EmailLibCompose(uid: m.uid, forward: false)) }
         Button("Forward", systemImage: "arrowshape.turn.up.right") { compose(EmailLibCompose(uid: m.uid, forward: true)) }

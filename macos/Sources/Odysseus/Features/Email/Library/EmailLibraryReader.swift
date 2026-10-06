@@ -13,6 +13,9 @@ struct EmailLibraryReader: View {
     let remind: (EmailLibRemindTarget) -> Void
     let delete: (EmailLibrary.Message) -> Void
     let openCalendar: () -> Void
+    /// Set when the reader stands alone in its own tab or window: closes it, and
+    /// hides the list navigation.
+    var onClose: (() -> Void)?
     @Environment(ThemeStore.self) private var theme
     @State private var detail: LoadState<EmailLibrary.Detail> = .loading
     @State private var showRecipients = false
@@ -21,8 +24,13 @@ struct EmailLibraryReader: View {
     @State private var customLanguage = ""
     @State private var askLanguage = false
     @State private var showHiddenAttachments = false
-    @State private var showQuoted = false
     @State private var downloading: String?
+    @State private var rendered: EmailHTML.Sanitized?
+    @State private var bodyHeight: CGFloat = 80
+    @State private var inlined: [String: String] = [:]
+    @State private var imagesDismissed = false
+    @State private var loadingImages = false
+    @AppStorage("odysseus.email.bubbles") private var bubbles = false
     @AppStorage("odysseus.email.summaryCollapsed") private var summaryCollapsed = false
 
     enum Panel: Equatable {
@@ -55,6 +63,7 @@ struct EmailLibraryReader: View {
             }
         }
         .task { await load() }
+        .onChange(of: bubbles) { if case let .loaded(d) = detail { render(d) } }
         .alert("Translate to", isPresented: $askLanguage) {
             TextField("Write language...", text: $customLanguage)
             Button("Translate") { if case let .loaded(d) = detail { translate(d, customLanguage) } }
@@ -69,17 +78,19 @@ struct EmailLibraryReader: View {
         let list = store.visible
         let i = list.firstIndex { $0.uid == message.uid }
         return HStack(spacing: 6) {
-            OdyIconButton(symbol: "chevron.left", label: "Back to list") { close() }
+            OdyIconButton(symbol: onClose == nil ? "chevron.left" : "xmark", label: onClose == nil ? "Back to list" : "Close") { close() }
                 .keyboardShortcut(.escape, modifiers: [])
             Text(message.subject.emailLibNonEmpty ?? "(no subject)")
                 .font(.ody(13, .semibold)).foregroundStyle(p.fg).lineLimit(1)
             Spacer()
-            OdyIconButton(symbol: "chevron.up", label: "Previous email") { go(list, i.map { $0 - 1 }) }
-                .keyboardShortcut(.upArrow, modifiers: [])
-                .disabled((i ?? 0) <= 0)
-            OdyIconButton(symbol: "chevron.down", label: "Next email") { go(list, i.map { $0 + 1 }) }
-                .keyboardShortcut(.downArrow, modifiers: [])
-                .disabled(i.map { $0 >= list.count - 1 } ?? true)
+            if onClose == nil {
+                OdyIconButton(symbol: "chevron.up", label: "Previous email") { go(list, i.map { $0 - 1 }) }
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                    .disabled((i ?? 0) <= 0)
+                OdyIconButton(symbol: "chevron.down", label: "Next email") { go(list, i.map { $0 + 1 }) }
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                    .disabled(i.map { $0 >= list.count - 1 } ?? true)
+            }
         }
         .padding(.horizontal, 10).frame(height: 38)
     }
@@ -89,7 +100,10 @@ struct EmailLibraryReader: View {
         store.openUID = list[index].uid
     }
 
-    private func close() { withAnimation(Motion.fast) { store.openUID = nil } }
+    private func close() {
+        if let onClose { onClose(); return }
+        withAnimation(Motion.fast) { store.openUID = nil }
+    }
 
     // MARK: Load
 
@@ -107,6 +121,7 @@ struct EmailLibraryReader: View {
                 d.attachments = (try? await store.client.emailLibAttachments(uid: message.uid, folder: folder, accountID: accountID)) ?? d.attachments
             }
             if let s = d.cachedSummary ?? message.cachedSummary, !s.isEmpty { summary = .text(s) }
+            render(d)
             detail = .loaded(d)
         } catch {
             if wasUnread { store.update(message.uid) { $0.isRead = false } }
@@ -204,6 +219,9 @@ struct EmailLibraryReader: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             Menu {
                 EmailLibMessageMenu(store: store, message: message, compose: compose, remind: remind, delete: delete, inReader: true)
+                Divider()
+                Toggle("Show thread as conversation", systemImage: "bubble.left.and.bubble.right", isOn: $bubbles)
+                    .disabled(d.threadTurns?.isEmpty ?? true)
             } label: { EmailLibMenuLabel(symbol: "ellipsis", text: "More") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             Spacer()
@@ -319,6 +337,30 @@ struct EmailLibraryReader: View {
     }
 
     private func attachmentChip(_ a: EmailLibrary.Attachment, _ d: EmailLibrary.Detail) -> some View {
+        HStack(spacing: 2) {
+            downloadChip(a, d)
+            if EmailLibrary.opensAsDocument(a.filename), store.openDocument != nil {
+                EmailLibChip(title: downloading == "open:\(a.id)" ? "Opening…" : "Open", symbol: "doc.text") {
+                    Task { await openAsDocument(a) }
+                }
+                .disabled(downloading != nil)
+                .help("Open in document editor")
+            }
+        }
+    }
+
+    /// `attachment-as-doc`: PDF, DOCX, text and .eml attachments become documents.
+    private func openAsDocument(_ a: EmailLibrary.Attachment) async {
+        downloading = "open:\(a.id)"
+        defer { downloading = nil }
+        do {
+            let id = try await store.client.emailLibAttachmentAsDoc(uid: a.sourceUid ?? message.uid, index: a.index,
+                                                                    folder: a.sourceFolder ?? folder, accountID: accountID)
+            store.openDocument?(id)
+        } catch { store.show("Couldn't open \(a.filename): \(AppModel.describe(error))") }
+    }
+
+    private func downloadChip(_ a: EmailLibrary.Attachment, _ d: EmailLibrary.Detail) -> some View {
         let p = theme.palette
         return Button { Task { await download(a, d) } } label: {
             HStack(spacing: 5) {
@@ -369,31 +411,72 @@ struct EmailLibraryReader: View {
 
     // MARK: Body
 
-    private func bodyView(_ d: EmailLibrary.Detail) -> some View {
+    /// Builds the folded body once per input change (it runs a dozen regexes).
+    private func render(_ d: EmailLibrary.Detail) {
+        rendered = EmailHTML.sanitize(EmailLibraryBody.render(d, mine: store.myAddresses, bubbles: bubbles), inlined: inlined)
+    }
+
+    @ViewBuilder private func bodyView(_ d: EmailLibrary.Detail) -> some View {
         let p = theme.palette
-        let parts = EmailLibrary.splitQuoted(d.body.trimmingCharacters(in: .whitespacesAndNewlines))
-        return VStack(alignment: .leading, spacing: 8) {
-            if parts.main.isEmpty {
-                Text("(no text content)").font(.ody(12)).foregroundStyle(p.muted)
-            } else {
-                Text(parts.main).font(.ody(12)).foregroundStyle(p.fg).lineSpacing(3)
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            if let quoted = parts.quoted {
-                DisclosureGroup(isExpanded: $showQuoted) {
-                    Text(quoted).font(.ody(11)).foregroundStyle(p.muted).lineSpacing(2)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 8)
-                        .overlay(alignment: .leading) { Rectangle().fill(p.border).frame(width: 2) }
-                } label: {
-                    Text("Quoted text").font(.ody(10)).foregroundStyle(p.muted)
+        let hidden = imagesDismissed ? [] : (rendered?.blockedImages ?? []) + (rendered?.inlineImages ?? [])
+        VStack(alignment: .leading, spacing: 0) {
+            if !hidden.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "photo").font(.system(size: 10)).foregroundStyle(p.muted)
+                    Text("\(hidden.count) hidden inline image\(hidden.count == 1 ? "" : "s")").font(.ody(11)).foregroundStyle(p.muted)
+                    Spacer()
+                    EmailLibChip(title: "Dismiss") { imagesDismissed = true }
+                    EmailLibChip(title: loadingImages ? "Loading…" : "Load all", symbol: "arrow.down.circle") {
+                        Task { await loadImages(Set(hidden), d) }
+                    }
+                    .disabled(loadingImages)
+                    .help("Remote images can tell the sender you opened this email")
                 }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(p.tint(4))
+            }
+            if d.body.isEmpty, d.bodyHtml?.isEmpty ?? true {
+                Text("(no text content)").font(.ody(12)).foregroundStyle(p.muted).padding(12)
+            } else if let rendered {
+                let html = imagesDismissed ? "<div class=\"ody-img-ph-hidden\">\(rendered.html)</div>" : rendered.html
+                EmailLibraryWebBody(html: html, colors: p.colors, height: $bodyHeight)
+                    .frame(height: max(40, bodyHeight))
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(p.panel, in: .rect(cornerRadius: 8))
+        .clipShape(.rect(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.opacity(0.7)))
+    }
+
+    /// "Load all": `cid:` images through `/api/email/inline-image`, remote ones
+    /// directly (no cookies, no referrer), inlined as data URIs.
+    private func loadImages(_ sources: Set<String>, _ d: EmailLibrary.Detail) async {
+        loadingImages = true
+        defer { loadingImages = false }
+        let client = store.client, uid = message.uid, folder = folder, account = accountID
+        var found: [String: String] = [:]
+        await withTaskGroup(of: (String, String?).self) { group in
+            for src in sources {
+                group.addTask {
+                    if src.lowercased().hasPrefix("cid:") {
+                        let cid = src.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+                        guard let (data, mime) = try? await client.emailLibInlineImage(uid: uid, cid: cid, folder: folder, accountID: account)
+                        else { return (src, nil) }
+                        return (src, "data:\(mime);base64,\(data.base64EncodedString())")
+                    }
+                    guard let url = URL(string: src),
+                          let (data, response) = try? await URLSession(configuration: .ephemeral).data(from: url),
+                          let mime = (response as? HTTPURLResponse)?.mimeType, mime.hasPrefix("image/")
+                    else { return (src, nil) }
+                    return (src, "data:\(mime);base64,\(data.base64EncodedString())")
+                }
+            }
+            for await (src, uri) in group { if let uri { found[src] = uri } }
+        }
+        if found.count < sources.count { store.show("\(sources.count - found.count) image\(sources.count - found.count == 1 ? "" : "s") failed to load") }
+        inlined.merge(found) { $1 }
+        render(d)
     }
 }
 

@@ -142,6 +142,15 @@ public enum EmailLibrary {
         public var cc: String
         public var date: String
         public var body: String
+        /// Raw HTML part; the reader sanitizes it before display.
+        public var bodyHtml: String?
+        /// Server thread parse (`src/email_thread_parser.parse_thread`): level 0 is
+        /// the current reply, deeper levels are quoted history.
+        public var threadTurns: [ThreadTurn]?
+        /// Cached plain-text cut points (code-point offsets into `body`).
+        public var boundaries: Boundaries?
+        /// The sender's learned signature, used to fold it (`_tryFoldHintSig`).
+        public var senderSignature: String?
         public var attachments: [Attachment]
         public var relatedAttachments: [Attachment]
         public var attachmentsDeferred: Bool
@@ -151,6 +160,7 @@ public enum EmailLibrary {
 
         enum CodingKeys: String, CodingKey {
             case uid, folder, messageId, subject, fromName, fromAddress, to, cc, date, body
+            case bodyHtml, threadTurns, boundaries, senderSignature
             case attachments, relatedAttachments, attachmentsDeferred, cachedSummary, markSeenFailed, error
         }
         public init(from decoder: Decoder) throws {
@@ -165,6 +175,10 @@ public enum EmailLibrary {
             cc = try c.decodeIfPresent(String.self, forKey: .cc) ?? ""
             date = try c.decodeIfPresent(String.self, forKey: .date) ?? ""
             body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+            bodyHtml = try? c.decodeIfPresent(String.self, forKey: .bodyHtml)
+            threadTurns = try? c.decodeIfPresent([ThreadTurn].self, forKey: .threadTurns)
+            boundaries = try? c.decodeIfPresent(Boundaries.self, forKey: .boundaries)
+            senderSignature = try? c.decodeIfPresent(String.self, forKey: .senderSignature)
             attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
             relatedAttachments = (try? c.decodeIfPresent([Attachment].self, forKey: .relatedAttachments)) ?? []
             attachmentsDeferred = (try? c.decodeIfPresent(Bool.self, forKey: .attachmentsDeferred)) ?? false
@@ -172,6 +186,30 @@ public enum EmailLibrary {
             markSeenFailed = (try? c.decodeIfPresent(Bool.self, forKey: .markSeenFailed)) ?? false
             error = try c.decodeIfPresent(String.self, forKey: .error)
         }
+    }
+
+    public struct ThreadTurn: Decodable, Sendable, Hashable {
+        public var level: Int
+        public var bodyHtml: String?
+        public var meta: String?
+        public init(level: Int, bodyHtml: String?, meta: String?) { self.level = level; self.bodyHtml = bodyHtml; self.meta = meta }
+    }
+
+    public struct Boundaries: Decodable, Sendable, Hashable {
+        public var sigStart: Int?
+        public var quoteStart: Int?
+        public init(sigStart: Int?, quoteStart: Int?) { self.sigStart = sigStart; self.quoteStart = quoteStart }
+    }
+
+    /// Attachments `attachment-as-doc` can turn into a document (web `_OPENABLE_RE`).
+    public static func opensAsDocument(_ filename: String) -> Bool {
+        filename.range(of: #"\.(pdf|docx|txt|md|markdown|eml)$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// An address-book entry (`/api/contacts/list`).
+    public struct AddressBookEntry: Decodable, Sendable {
+        public var name: String?
+        public var emails: [String]?
     }
 
     public struct Scheduled: Decodable, Sendable, Identifiable, Hashable {
@@ -445,6 +483,42 @@ extension OdysseusClient {
         try await send(request("api/email/read/\(uid)", query: mailQuery([
             "folder": folder, "account_id": accountID, "mark_seen": "true",
         ])))
+    }
+
+    /// An inline MIME image by Content-ID, fetched only after the user asks
+    /// (`GET /api/email/inline-image/{uid}`). Returns the bytes and MIME type.
+    public func emailLibInlineImage(uid: String, cid: String, folder: String, accountID: String?) async throws -> (Data, String) {
+        let req = request("api/email/inline-image/\(uid)", query: mailQuery([
+            "cid": cid, "folder": folder, "account_id": accountID,
+        ]))
+        let (data, response) = try await session.data(for: req)
+        let http = response as? HTTPURLResponse
+        guard let http, (200..<300).contains(http.statusCode), let mime = http.mimeType, mime.hasPrefix("image/") else {
+            throw Self.error(http?.statusCode ?? 0, data)
+        }
+        return (data, mime)
+    }
+
+    /// Extracts a PDF/DOCX/TXT/MD/EML attachment into a document
+    /// (`POST /api/email/attachment-as-doc/{uid}/{index}`) and returns its id.
+    public func emailLibAttachmentAsDoc(uid: String, index: Int, folder: String, accountID: String?) async throws -> String {
+        struct Reply: Decodable { var docId: String?; var error: String? }
+        var req = request("api/email/attachment-as-doc/\(uid)/\(index)", method: "POST", query: mailQuery([
+            "folder": folder, "account_id": accountID,
+        ]))
+        req.timeoutInterval = 55
+        let r: Reply = try await send(req)
+        guard let id = r.docId, !id.isEmpty else { throw mailFailure(r.error ?? "Could not open attachment") }
+        return id
+    }
+
+    /// The address book (`GET /api/contacts/list`), flattened to one entry per address.
+    public func emailLibAddressBook() async throws -> [EmailLibrary.Contact] {
+        struct Reply: Decodable { var contacts: [EmailLibrary.AddressBookEntry]? }
+        let r: Reply = try await getJSON("api/contacts/list")
+        return (r.contacts ?? []).flatMap { c in
+            (c.emails ?? []).filter { !$0.isEmpty }.map { EmailLibrary.Contact(name: c.name ?? "", address: $0.lowercased()) }
+        }
     }
 
     public func emailLibAttachments(uid: String, folder: String, accountID: String?) async throws -> [EmailLibrary.Attachment] {
