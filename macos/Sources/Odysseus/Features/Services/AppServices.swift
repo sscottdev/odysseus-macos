@@ -28,6 +28,8 @@ final class AppServices {
     /// A research job finished while Deep Research wasn't open.
     private(set) var researchDone = false
     private(set) var tasks: Status = .none
+    /// The `sensitive_filter` admin flag, ANDed with the user's Sensitive Blur (censor.js:65).
+    private(set) var sensitiveFilter = true
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
@@ -80,6 +82,7 @@ final class AppServices {
     func refreshFeatures() async {
         guard let model, let f = try? await model.client.features() else { return }
         model.features = f
+        sensitiveFilter = f["sensitive_filter"] != false
     }
 
     // MARK: Heartbeat

@@ -8,6 +8,10 @@ public struct DefaultChat: Decodable, Sendable, Equatable {
     public var endpointId: String?
     public var endpointUrl: String?
     public var model: String?
+
+    public init(endpointId: String?, endpointUrl: String?, model: String?) {
+        (self.endpointId, self.endpointUrl, self.model) = (endpointId, endpointUrl, model)
+    }
 }
 
 extension OdysseusClient {

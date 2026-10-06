@@ -91,8 +91,9 @@ struct AppearancePane: View {
     }
 }
 
-/// The web's UI visibility map (ui_visibility.js). ponytail: stored per Mac only; the native
-/// sidebar/chat don't read it yet — they can call `UIVisibility.isVisible` once promoted.
+/// The web's UI visibility map (ui_visibility.js), stored per Mac like the web's localStorage.
+/// The sidebar reads it (SidebarView.visibility); chat-area and chat-bar keys are for the chat
+/// screen to read with `@AppStorage(UIVisibility.key)` + `UIVisibility.isVisible`.
 enum UIVisibility {
     static let key = "odysseus-ui-visibility"
     static let blurKey = "odysseus-sensitive-blur"

@@ -33,7 +33,7 @@ private struct Censored: ViewModifier {
     @State private var revealed = false
 
     func body(content: Content) -> some View {
-        let hide = active && pref == "on" && !revealed && (text.map(Censor.isSensitive) ?? true)
+        let hide = active && pref == "on" && AppServices.shared.sensitiveFilter && !revealed && (text.map(Censor.isSensitive) ?? true)
         content
             .blur(radius: hide ? 6 : 0)
             .overlay {
