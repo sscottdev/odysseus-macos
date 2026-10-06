@@ -24,6 +24,7 @@ struct SkillsTab: View {
                 if let st = store.audit { AuditPanel(store: store, audit: st) }
                 if store.skillSelecting { bulkBar }
                 Loadable(state: store.skillPhase, retry: { Task { await store.loadSkills() } }) { _ in list }
+                BuiltinSkillsSection(store: store)
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
