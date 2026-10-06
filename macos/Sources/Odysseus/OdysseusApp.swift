@@ -15,7 +15,10 @@ struct OdysseusApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 800)
-        .commands { OdysseusCommands(model: delegate.model) }
+        .commands {
+            OdysseusCommands(model: delegate.model)
+            UpdateCommands()
+        }
 
         MenuBarExtra("Odysseus", systemImage: "sailboat") {
             MenuBarMenu(supervisor: delegate.supervisor, model: delegate.model)

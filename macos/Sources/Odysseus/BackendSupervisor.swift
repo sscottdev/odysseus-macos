@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import os
 
 /// Where the Python backend comes from: the runtime bundled in the .app, or a
 /// developer checkout (ODYSSEUS_DEV_REPO, optionally ODYSSEUS_DEV_PYTHON).
@@ -24,7 +25,12 @@ struct BackendRuntime {
 
 /// Owns the backend's life: starts the sidecars and the FastAPI server, waits
 /// for readiness, restarts the server after a crash with backoff, and stops
-/// every process group on quit.
+/// every process group on quit. In the bundled app it also hands the backend
+/// its Keychain-held keys, offers to import an existing checkout on first run,
+/// and cleans up children orphaned by a force quit.
+///
+/// API for other code: `start()`, `stop()`, `setLANAccess(_:)` / `lanAccess`,
+/// `logDir`, `dataDir`; launch-at-login lives in `LoginItem`.
 @MainActor @Observable
 final class BackendSupervisor {
     enum State: Equatable {
@@ -51,6 +57,13 @@ final class BackendSupervisor {
     @ObservationIgnored private var crashes: [Date] = []
     @ObservationIgnored private var stopping = false
     @ObservationIgnored private var runtime: BackendRuntime?
+    @ObservationIgnored private var keyEnv: [String: String] = [:]
+    @ObservationIgnored private let log = Logger(subsystem: "com.odysseus.app", category: "supervisor")
+
+    /// True while the server listens on all interfaces (LAN access).
+    private(set) var lanAccess = false
+    private static let lanKey = "lanAccess"
+    private var runDir: URL { dataDir.appending(path: "run") }
 
     var ownsProcesses: Bool { !children.isEmpty }
 
@@ -59,6 +72,10 @@ final class BackendSupervisor {
         stopping = false
         state = .starting
         try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+
+        // Children a force-quit orphaned would otherwise answer the probes below.
+        let pidFiles = ["backend", "chromadb", "apfel"].map(pidFile)
+        await Task.detached { pidFiles.forEach { $0.killIfStale() } }.value
 
         // Another Odysseus (a dev server, a previous copy) already answers: attach to it.
         if await Self.status(Self.baseURL.appending(path: "api/health")) == 200 {
@@ -72,8 +89,78 @@ final class BackendSupervisor {
         self.runtime = runtime
         if runtime.bundled {
             try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: dataDir.appending(path: "app.db").path) {
+                await offerMigration(into: dataDir)
+            }
+            do {
+                // Keys belong to a data folder: a copy run with ODYSSEUS_DATA_DIR
+                // must never read or overwrite the default folder's keys.
+                let service = Self.env["ODYSSEUS_DATA_DIR"] == nil ? Keychain().service : "com.odysseus.app:\(dataDir.path)"
+                keyEnv = try BackendKeys.environment(dataDir: dataDir, keychain: Keychain(service: service))
+            } catch {
+                // The backend falls back to key files in dataDir; the next
+                // launch with a working Keychain moves them in.
+                log.error("Keychain keys unavailable: \(String(describing: error), privacy: .public)")
+                keyEnv = [:]
+            }
         }
         await startSidecars(runtime)
+        await startServer()
+        if state == .ready, UserDefaults.standard.bool(forKey: Self.lanKey) {
+            do { try await setLANAccess(true) } catch {
+                log.error("LAN access not restored: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    // MARK: - LAN access
+
+    enum LANError: Error, CustomStringConvertible {
+        case notManaged, noAdminAccount, unreachable
+        var description: String {
+            switch self {
+            case .notManaged: "This server wasn't started by the app, so the app can't change where it listens."
+            case .noAdminAccount: "Create an admin account first: LAN access always requires signing in."
+            case .unreachable: "The server isn't answering."
+            }
+        }
+    }
+
+    /// Rebind the server to 0.0.0.0 (on) or 127.0.0.1 (off) and restart it.
+    /// Refused until an admin account exists; in LAN mode auth is forced on.
+    func setLANAccess(_ on: Bool) async throws {
+        guard children["backend"] != nil else { throw LANError.notManaged }
+        if on {
+            guard let configured = await Self.authConfigured() else { throw LANError.unreachable }
+            guard configured else { throw LANError.noAdminAccount }
+        }
+        UserDefaults.standard.set(on, forKey: Self.lanKey)
+        guard on != lanAccess else { return }
+        lanAccess = on
+        await restartServer()
+    }
+
+    /// `configured` from /api/auth/status: whether an admin account exists.
+    nonisolated static func authConfigured() async -> Bool? {
+        var request = URLRequest(url: baseURL.appending(path: "api/auth/status"), timeoutInterval: 5)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return json["configured"] as? Bool
+    }
+
+    private func restartServer() async {
+        if let pid = children["backend"] {
+            stopping = true
+            kill(-pid, SIGTERM)
+            let deadline = Date.now.addingTimeInterval(8)
+            while children["backend"] != nil, Date.now < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if children["backend"] != nil { kill(-pid, SIGKILL) }
+            while children["backend"] != nil { try? await Task.sleep(for: .milliseconds(50)) }
+            stopping = false
+        }
         await startServer()
     }
 
@@ -107,12 +194,16 @@ final class BackendSupervisor {
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PYTHONNOUSERSITE"] = "1"
         }
+        if lanAccess {
+            // Reachable from the network: never without a login.
+            env["AUTH_ENABLED"] = "true"
+            env["LOCALHOST_BYPASS"] = "false"
+        }
         return env
     }
 
     private func startSidecars(_ runtime: BackendRuntime) async {
         let env = environment(runtime)
-        // ponytail: an orphaned sidecar from a force-quit is reused, not killed; add pid files if that misbehaves.
         if await Self.status(URL(string: "http://127.0.0.1:\(Self.chromaPort)/api/v2/heartbeat")!) == nil {
             let chromaPath = runtime.bundled ? dataDir.appending(path: "chroma").path : "\(runtime.appDir)/data/chroma"
             launch("chromadb", [runtime.python, "-c", Self.chromaLauncher,
@@ -142,9 +233,9 @@ final class BackendSupervisor {
     private func startServer() async {
         guard let runtime else { return }
         state = .starting
-        launch("backend", [runtime.python, "-m", "uvicorn", "app:app", "--host", "127.0.0.1",
+        launch("backend", [runtime.python, "-m", "uvicorn", "app:app", "--host", lanAccess ? "0.0.0.0" : "127.0.0.1",
                            "--port", String(Self.port), "--timeout-graceful-shutdown", "5"],
-               env: environment(runtime), cwd: runtime.appDir)
+               env: environment(runtime).merging(keyEnv) { _, key in key }, cwd: runtime.appDir)
         guard children["backend"] != nil else { return }
 
         // First run downloads an embedding model, so allow a few minutes.
@@ -163,8 +254,11 @@ final class BackendSupervisor {
 
     private func launch(_ name: String, _ argv: [String], env: [String: String], cwd: String) {
         do {
-            let pid = try spawnProcessGroup(argv, env: env, cwd: cwd, log: logDir.appending(path: "\(name).log"))
+            let logFile = logDir.appending(path: "\(name).log")
+            rotateLog(logFile)
+            let pid = try spawnProcessGroup(argv, env: env, cwd: cwd, log: logFile)
             children[name] = pid
+            pidFile(name).write(pid: pid, argv: argv)
             let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated { self?.reap(name: name, pid: pid) }
@@ -181,6 +275,7 @@ final class BackendSupervisor {
         waitpid(pid, &status, 0)
         exitSources.removeValue(forKey: pid)?.cancel()
         children.removeValue(forKey: name)
+        pidFile(name).remove()
         guard name == "backend", !stopping else { return }
 
         crashes.append(.now)
@@ -194,6 +289,11 @@ final class BackendSupervisor {
             try? await Task.sleep(for: delay)
             if !stopping { await startServer() }
         }
+    }
+
+    /// Keyed by port so copies running side by side keep separate records.
+    private func pidFile(_ name: String) -> PidFile {
+        PidFile(url: runDir.appending(path: "\(name)-\(Self.port).pid"))
     }
 
     // MARK: - Policy (pure, tested)

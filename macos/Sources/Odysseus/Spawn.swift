@@ -17,7 +17,14 @@ func spawnProcessGroup(_ argv: [String], env: [String: String], cwd: String, log
     var attr = posix_spawnattr_t(nil as OpaquePointer?)
     posix_spawnattr_init(&attr)
     defer { posix_spawnattr_destroy(&attr) }
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+    // The app ignores SIGTERM (it routes it through a normal quit); children
+    // must not inherit that, or stop() could only SIGKILL them.
+    var defaults = sigset_t(), empty = sigset_t()
+    sigfillset(&defaults)
+    sigemptyset(&empty)
+    posix_spawnattr_setsigdefault(&attr, &defaults)
+    posix_spawnattr_setsigmask(&attr, &empty)
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
     posix_spawnattr_setpgroup(&attr, 0)
 
     var actions = posix_spawn_file_actions_t(nil as OpaquePointer?)

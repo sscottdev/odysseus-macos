@@ -58,6 +58,30 @@ NO_TOOL_SECURITY_CONTEXT = _NoToolSecurityContext()
 # directory holding the session store and the auth database.
 _AGENT_WORKDIR = AGENT_WORKSPACE_DIR
 
+# Environment variables an agent subprocess may inherit. Everything else in
+# os.environ (provider API keys loaded from .env, ODYSSEUS_APP_KEY, ...) stays
+# in the server process. The Windows names are needed for a child to start.
+_AGENT_ENV_ALLOW = frozenset({
+    "PATH", "LANG", "TMPDIR", "USER", "LOGNAME", "SHELL",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "ComSpec", "PATHEXT", "TEMP", "TMP",
+})
+
+
+def agent_subprocess_env() -> Dict[str, str]:
+    """Allowlisted environment for agent bash/python/background subprocesses."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if k in _AGENT_ENV_ALLOW or k.startswith("LC_")
+    }
+    env.update({
+        "TERM": "xterm-256color",
+        "COLUMNS": "120",
+        "LINES": "40",
+        "HOME": _AGENT_WORKDIR,
+    })
+    return env
+
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +113,17 @@ _SENSITIVE_BASENAMES: set[str] = {
     ".zshrc", ".zprofile", ".zshenv",
     ".profile", ".tcshrc", ".cshrc",
     ".env", ".netrc",
+    ".aws", ".kube", ".npmrc", ".pypirc",
 }
+
+# Sensitive locations that need two path components to identify safely
+# (a bare "Mail" or "config.json" is far too broad). Matched case-folded as a
+# contiguous run anywhere in the path, so /Library/Keychains is covered too.
+_SENSITIVE_SUBPATHS: tuple[tuple[str, ...], ...] = (
+    ("library", "keychains"), ("library", "cookies"), ("library", "mail"),
+    ("library", "messages"), ("library", "safari"),
+    (".config", "gh"), (".docker", "config.json"),
+)
 
 _SENSITIVE_FILE_PATTERNS: tuple[str, ...] = (
     "authorized_keys", "id_rsa", "id_ed25519", "id_ecdsa",
@@ -121,6 +155,11 @@ def _is_sensitive_path(resolved: str) -> bool:
     # Check if any path component is a sensitive directory.
     for part in parts:
         if part in _SENSITIVE_BASENAMES_CF:
+            return True
+
+    for sub in _SENSITIVE_SUBPATHS:
+        n = len(sub)
+        if any(tuple(parts[i:i + n]) == sub for i in range(len(parts) - n + 1)):
             return True
 
     # Check filename against known sensitive files.
@@ -488,6 +527,13 @@ def vet_workspace(raw: str) -> Optional[str]:
     # also covers C:\ and \\server\share without platform-specific lists.
     if os.path.dirname(resolved) == resolved:
         return None
+    # $HOME and ~/Library hold every credential store on the machine; binding
+    # either would put all of them one relative path away.
+    home = os.path.realpath(os.path.expanduser("~"))
+    if os.path.normcase(resolved) in {
+        os.path.normcase(home), os.path.normcase(os.path.join(home, "Library")),
+    }:
+        return None
     return resolved
 
 
@@ -754,13 +800,7 @@ async def _direct_fallback(
     session_id: Optional[str] = None,
     owner: Optional[str] = None,
 ) -> Optional[Dict]:
-    _subproc_env = {
-        **os.environ,
-        "TERM": "xterm-256color",
-        "COLUMNS": "120",
-        "LINES": "40",
-        "HOME": _AGENT_WORKDIR,
-    }
+    _subproc_env = agent_subprocess_env()
 
     try:
         ctx = {
@@ -1088,7 +1128,9 @@ async def _execute_tool_block_impl(
         _is_bg, _bg_cmd = _split_bg_marker(content)
         if _is_bg and _bg_cmd:
             from src import bg_jobs
-            rec = bg_jobs.launch(_bg_cmd, session_id=session_id, cwd=agent_cwd())
+            rec = bg_jobs.launch(
+                _bg_cmd, session_id=session_id, cwd=agent_cwd(), env=agent_subprocess_env(),
+            )
             short = _bg_cmd.strip().split(chr(10))[0][:80]
             desc = f"bash (background): {short}"
             result = {

@@ -493,12 +493,15 @@ def test_browse_marks_root_unselectable_and_vet_endpoint(monkeypatch):
 
     out = browse(request=object(), path="/")
     assert out["selectable"] is False
+    # $HOME itself is refused (every credential store sits under it).
     out = browse(request=object(), path=os.path.expanduser("~"))
-    assert out["selectable"] is True
+    assert out["selectable"] is False
+    tmp = os.path.realpath(tempfile.gettempdir())
+    assert browse(request=object(), path=tmp)["selectable"] is True
 
     assert vet(request=object(), path="/") == {"ok": False, "path": None}
-    home = os.path.realpath(os.path.expanduser("~"))
-    assert vet(request=object(), path="~") == {"ok": True, "path": home}
+    assert vet(request=object(), path="~") == {"ok": False, "path": None}
+    assert vet(request=object(), path=tmp) == {"ok": True, "path": tmp}
 
     from fastapi import HTTPException
     monkeypatch.setattr(wr, "owner_is_admin_or_single_user", lambda owner: False)
