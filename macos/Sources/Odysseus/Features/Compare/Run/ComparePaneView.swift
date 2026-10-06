@@ -5,6 +5,8 @@ import SwiftUI
 struct ComparePaneGrid: View {
     let run: CompareRun
     let remove: (UUID) -> Void
+    /// Pane model swap from its title (web panes.js:544-656): the slot changes, the pane restarts.
+    let swap: (UUID, CompareSlot) -> Void
 
     var body: some View {
         let shown = run.expandedID.map { id in run.panes.indices.filter { run.panes[$0].id == id } }
@@ -14,7 +16,7 @@ struct ComparePaneGrid: View {
             ForEach(Array(stride(from: 0, to: shown.count, by: cols)), id: \.self) { row in
                 HStack(spacing: 4) {
                     ForEach(shown[row..<min(row + cols, shown.count)], id: \.self) { i in
-                        ComparePaneView(run: run, index: i, remove: remove)
+                        ComparePaneView(run: run, index: i, remove: remove, swap: swap)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
@@ -31,6 +33,7 @@ struct ComparePaneView: View {
     let run: CompareRun
     let index: Int
     let remove: (UUID) -> Void
+    let swap: (UUID, CompareSlot) -> Void
 
     private var pane: CompareRun.Pane { run.panes[index] }
 
@@ -43,7 +46,11 @@ struct ComparePaneView: View {
                 .background(isWinner ? p.accent.opacity(0.12) : p.tint(4))
                 .opacity(isLoser ? 0.5 : 1)
             Rectangle().fill(p.border).frame(height: 1)
-            history
+            if pane.previewing, let html = pane.html {
+                HTMLPreview(html: html).frame(maxHeight: .infinity)
+            } else {
+                history
+            }
             footer
         }
         .background(p.bg)
@@ -62,20 +69,60 @@ struct ComparePaneView: View {
             } else if run.verdict == .tie {
                 Text("=").foregroundStyle(p.muted)
             }
-            Text(run.title(index))
-                .font(.ody(11, .semibold)).lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                .foregroundStyle(run.verdict == .winner(pane.id) ? p.accent : p.fg)
-                .contentTransition(.opacity)
-                .help(run.namesHidden ? "Hidden until you vote or reveal" : pane.slot.model)
+            titleMenu
             if run.verdict == .winner(pane.id) {
                 Text("WINNER!").font(.ody(9, .bold)).tracking(1).foregroundStyle(p.accent).fixedSize()
             }
             PaneTimer(pane: pane)
+            if let grade = pane.grade {
+                Text(grade ? "✓" : "✗").font(.ody(11, .bold)).foregroundStyle(grade ? Color.green : p.accent)
+                    .help(grade ? "Response contains the expected answer" : "Expected answer not found in response")
+                    .accessibilityLabel(grade ? "Passed" : "Failed")
+            }
             badge
             Spacer(minLength: 4)
             actions
         }
         .padding(.horizontal, 8).frame(height: 30)
+    }
+
+    /// The pane title; outside a round it's a menu to swap this pane's model (or provider).
+    @ViewBuilder private var titleMenu: some View {
+        let p = theme.palette
+        let label = Text(run.title(index))
+            .font(.ody(11, .semibold)).lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(run.verdict == .winner(pane.id) ? p.accent : p.fg)
+            .contentTransition(.opacity)
+        if run.isStreaming {
+            label.layoutPriority(1).help(run.namesHidden ? "Hidden until you vote or reveal" : pane.slot.model)
+        } else {
+            Menu {
+                if run.mode == .search {
+                    ForEach(run.providers) { prov in
+                        Button(prov.label + (prov.available == false ? " (not configured)" : "")) {
+                            var s = pane.slot; s.provider = prov.id; swap(pane.id, s)
+                        }
+                        .disabled(prov.available == false)
+                    }
+                } else {
+                    ForEach(CompareCandidate.list(run.endpoints)) { c in
+                        let current = !run.namesHidden && c.endpointID == pane.slot.endpointID && c.model == pane.slot.model
+                        Button((current ? "✓ " : "") + c.label) {
+                            var s = pane.slot; s.endpointID = c.endpointID; s.model = c.model; swap(pane.id, s)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    label
+                    Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(p.muted)
+                }
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
+            .help(run.namesHidden ? "Swap this pane's model (names stay hidden)" : "\(pane.slot.model) — click to swap")
+            .accessibilityLabel("Swap model for \(run.title(index))")
+        }
     }
 
     @ViewBuilder private var badge: some View {
@@ -92,7 +139,13 @@ struct ComparePaneView: View {
             if pane.running {
                 OdyIconButton(symbol: "stop.fill", label: "Stop \(run.title(index))") { run.stop(pane.id) }
             }
-            if pane.lastResponse != nil, !pane.running {
+            if pane.html != nil, !pane.running {
+                OdyIconButton(symbol: pane.previewing ? "chevron.left.forwardslash.chevron.right" : "play.rectangle",
+                              label: pane.previewing ? "Show code" : "Run preview", tinted: pane.previewing) {
+                    run.togglePreview(pane.id)
+                }
+            }
+            if pane.lastResponse != nil || pane.search != nil, !pane.running {
                 OdyIconButton(symbol: "arrow.clockwise", label: "Re-roll") { run.reroll(pane.id) }
                 OdyIconButton(symbol: "doc.on.doc", label: "Copy response") { run.copy(pane.id) }
             }
@@ -114,6 +167,10 @@ struct ComparePaneView: View {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(pane.messages) { message in
                         PaneMessage(run: run, index: index, message: message).id(message.id)
+                        if message.role == .user, message.id == pane.messages.last(where: { $0.role == .user })?.id,
+                           let search = pane.search, !search.results.isEmpty {
+                            SearchResultsBlock(reply: search)
+                        }
                     }
                     if let metrics = pane.metrics.flatMap(CompareRun.metricsLabel) {
                         MetricsLine(text: metrics, fastest: pane.fastest)
@@ -275,5 +332,41 @@ private struct PaneMessage: View {
     private func bubble(_ user: Bool) -> UnevenRoundedRectangle {
         UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: user ? 14 : 0,
                                bottomTrailingRadius: user ? 0 : 14, topTrailingRadius: 14)
+    }
+}
+
+/// A Search pane's provider results (web stream.js:188-219): cards plus "N results | Xs".
+private struct SearchResultsBlock: View {
+    @Environment(ThemeStore.self) private var theme
+    let reply: ProviderSearchReply
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(reply.results) { r in
+                VStack(alignment: .leading, spacing: 2) {
+                    if let url = r.url.flatMap(URL.init(string:)) {
+                        Link(destination: url) {
+                            Text(r.title ?? r.url ?? "").font(.ody(11, .semibold)).foregroundStyle(p.accent).lineLimit(2)
+                        }
+                        .help(r.url ?? "")
+                    } else {
+                        Text(r.title ?? "").font(.ody(11, .semibold)).lineLimit(2)
+                    }
+                    if let snippet = r.snippet, !snippet.isEmpty {
+                        Text(snippet).font(.ody(10)).foregroundStyle(p.fg.opacity(0.75)).lineLimit(3)
+                    }
+                    if let host = r.url.flatMap(URL.init(string:))?.host() {
+                        Text(host).font(.ody(9)).foregroundStyle(p.muted)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.tint(4), in: .rect(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
+            }
+            Text("\(reply.results.count) results" + (reply.time.map { String(format: " | %.2fs", $0) } ?? ""))
+                .font(.ody(10)).foregroundStyle(p.muted)
+        }
     }
 }

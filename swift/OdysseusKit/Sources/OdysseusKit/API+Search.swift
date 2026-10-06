@@ -37,3 +37,49 @@ extension OdysseusClient {
         try await getJSON("api/search", query: ["q": query, "limit": String(limit)])
     }
 }
+
+// MARK: - Web search providers (routes/search/search_routes.py)
+
+/// `GET /api/search/providers` row.
+public struct SearchProvider: Decodable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var label: String
+    /// False when the provider needs a key (or a SearXNG instance) that isn't configured.
+    public var available: Bool?
+}
+
+/// `POST /api/search/query`: one provider's results (compare Search panes).
+public struct ProviderSearchReply: Decodable, Sendable, Equatable {
+    public struct Result: Decodable, Sendable, Equatable, Identifiable {
+        public var title: String?
+        public var url: String?
+        public var snippet: String?
+        public var id: String { (url ?? "") + (title ?? "") }
+    }
+    public var results: [Result]
+    public var provider: String?
+    public var time: Double?
+    public var error: String?
+}
+
+/// `POST /api/search`: the configured web search as one context block plus sources.
+public struct WebSearchReply: Decodable, Sendable {
+    public struct Source: Decodable, Sendable { public var url: String?; public var title: String? }
+    public var context: String
+    public var sources: [Source]?
+    public var error: String?
+}
+
+extension OdysseusClient {
+    public func searchProviders() async throws -> [SearchProvider] {
+        try await getJSON("api/search/providers")
+    }
+
+    public func searchQuery(_ query: String, provider: String, count: Int = 10) async throws -> ProviderSearchReply {
+        try await sendForm("api/search/query", fields: [("query", query), ("provider", provider), ("count", String(count))])
+    }
+
+    public func webSearch(_ query: String) async throws -> WebSearchReply {
+        try await sendForm("api/search", fields: [("query", query)])
+    }
+}

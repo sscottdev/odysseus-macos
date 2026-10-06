@@ -24,6 +24,13 @@ final class CompareRun {
         var fastest = false
         var timeoutUsed = 0
         var run = UUID()
+        /// Search mode: the provider's results for the round.
+        var search: ProviderSearchReply?
+        /// ✓ / ✗ against the eval prompt's expected answer (nil = not graded).
+        var grade: Bool?
+        /// A full HTML document found in the response (web `_autoPreviewHtml`).
+        var html: String?
+        var previewing = false
 
         var running: Bool { status == .waiting || status == .streaming }
         var lastResponse: String? {
@@ -44,6 +51,12 @@ final class CompareRun {
     private(set) var probed: Set<String> = []
     private(set) var probing = false
     private(set) var notice: String?
+    /// Expected answer from the eval-prompt picker; graded against every finished pane.
+    var expected: String?
+    /// Chat mode: run one web search first and give every pane its results.
+    var preSearch = false
+    /// Web-search providers for Search mode (GET /api/search/providers).
+    var providers: [SearchProvider] = []
 
     @ObservationIgnored private let client: OdysseusClient
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -76,7 +89,10 @@ final class CompareRun {
         }
     }
 
-    var names: [String] { Self.displayNames(panes.map(\.slot), endpoints: endpoints) }
+    var names: [String] {
+        guard mode == .search else { return Self.displayNames(panes.map(\.slot), endpoints: endpoints) }
+        return panes.map { pane in providers.first { $0.id == pane.slot.provider }?.label ?? pane.slot.provider }
+    }
     var namesHidden: Bool { blind && !revealed }
 
     func title(_ i: Int) -> String {
@@ -106,7 +122,8 @@ final class CompareRun {
 
     // MARK: Rounds
 
-    /// Sends `prompt` to every pane (web: index.js _executeCompare).
+    /// Sends `prompt` to every pane (web: index.js _executeCompare). Search panes query their
+    /// provider and let their model analyse the results; chat rounds can pre-search the web.
     func send(_ prompt: String) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !isStreaming, !panes.isEmpty else { return }
@@ -115,25 +132,42 @@ final class CompareRun {
         revealed = false
         finishOrder = 0
         for i in panes.indices {
-            panes[i].messages += [ChatMessage(role: .user, text: prompt), ChatMessage(role: .assistant)]
+            panes[i].messages.append(ChatMessage(role: .user, text: prompt))
+            if mode != .search { panes[i].messages.append(ChatMessage(role: .assistant)) }
             panes[i].status = .waiting
             panes[i].metrics = nil
             panes[i].elapsed = nil
             panes[i].fastest = false
+            panes[i].search = nil
+            panes[i].grade = nil
+            panes[i].html = nil
+            panes[i].previewing = false
         }
         // Agent rounds get at least 5 minutes; research has no idle limit (web: runTimeout).
         let limit = mode == .research ? 0 : mode == .agent ? max(timeout, 300) : timeout
         let ids = panes.map(\.id)
-        if parallel {
-            for id in ids { start(id, prompt, limit: limit, badge: true) }
-        } else {
-            roundTask = Task {
-                for id in ids where !Task.isCancelled && index(id).map({ panes[$0].status == .waiting }) == true {
-                    await start(id, prompt, limit: limit, badge: true).value
+        let presearch = mode == .chat && preSearch
+        roundTask = Task {
+            var message = prompt
+            if presearch {
+                show("Searching the web…")
+                if let r = try? await client.webSearch(prompt), !r.context.isEmpty {
+                    message = CompareEval.withSearchContext(prompt, context: r.context)
+                    show("Web results shared with every model")
+                } else {
+                    show("Web search returned nothing — sending without it")
                 }
-                if !Task.isCancelled, let winner = Self.fastest(panes.map { ($0.status == .done ? $0.elapsed : nil) }) {
-                    panes[winner].fastest = true
-                }
+            }
+            guard !Task.isCancelled else { return }
+            if parallel {
+                for id in ids { start(id, message, limit: limit, badge: true) }
+                return
+            }
+            for id in ids where !Task.isCancelled && index(id).map({ panes[$0].status == .waiting }) == true {
+                await start(id, message, limit: limit, badge: true).value
+            }
+            if !Task.isCancelled, let winner = Self.fastest(panes.map { ($0.status == .done ? $0.elapsed : nil) }) {
+                panes[winner].fastest = true
             }
         }
     }
@@ -163,7 +197,14 @@ final class CompareRun {
         var watchdog: Task<Void, Never>?
         defer { watchdog?.cancel(); lastActivity[token] = nil }
         do {
-            guard let i = current(id, token) else { return }
+            guard var i = current(id, token) else { return }
+            var message = message
+            if mode == .search {
+                guard let synth = try await searchStep(id, token, query: message) else { return }
+                message = synth
+                guard let k = current(id, token) else { return }
+                i = k
+            }
             if panes[i].sessionID == nil {
                 let session = try await client.createCompareSession(
                     name: title(i), endpointID: panes[i].slot.endpointID, model: panes[i].slot.model)
@@ -185,6 +226,11 @@ final class CompareRun {
             }
             try Task.checkCancellation()
             let failed = current(id, token).flatMap { panes[$0].messages.last?.error } != nil
+            if mode == .search, let k = current(id, token), let sid = panes[k].sessionID {
+                // The analysis session is throwaway (web _runSynthForPane deletes it).
+                panes[k].sessionID = nil
+                Task { [client] in try? await client.deleteSession(id: sid) }
+            }
             finish(id, token, failed ? .failed : .done, badge: badge)
         } catch {
             if timedOut.remove(token) != nil {
@@ -198,6 +244,31 @@ final class CompareRun {
                 finish(id, token, .failed, badge: false)
             }
         }
+    }
+
+    /// Search pane: query the provider (web `_searchOne`). Returns the analysis prompt when the
+    /// pane has a model and results; nil when the pane is finished (results only, or failed).
+    private func searchStep(_ id: UUID, _ token: UUID, query: String) async throws -> String? {
+        guard let i = current(id, token) else { return nil }
+        let slot = panes[i].slot
+        panes[i].status = .streaming
+        panes[i].startedAt = .now
+        let reply = try await client.searchQuery(query, provider: slot.provider, count: 10)
+        guard let k = current(id, token) else { return nil }
+        panes[k].search = reply
+        if reply.results.isEmpty {
+            var m = ChatMessage(role: .assistant)
+            m.error = reply.error ?? "No results"
+            panes[k].messages.append(m)
+            finish(id, token, reply.error == nil ? .done : .failed, badge: false)
+            return nil
+        }
+        guard !slot.endpointID.isEmpty, !slot.model.isEmpty else {
+            finish(id, token, .done, badge: true)
+            return nil
+        }
+        panes[k].messages.append(ChatMessage(role: .assistant))
+        return CompareEval.synthesisPrompt(query: query, results: reply.results)
     }
 
     /// Idle timeout: aborts the pane when nothing arrives for `limit` seconds (web: _resetIdleTimeout).
@@ -224,6 +295,10 @@ final class CompareRun {
         if status == .done, badge, parallel, !awaitingChoice {
             finishOrder += 1
             if finishOrder == 1 { panes[i].fastest = true }
+        }
+        if status == .done, !awaitingChoice, let text = panes[i].lastResponse {
+            panes[i].grade = expected.flatMap { CompareEval.grade(text, expected: $0) }
+            panes[i].html = mode == .search ? nil : CompareEval.extractHTML(text)
         }
     }
 
@@ -252,11 +327,15 @@ final class CompareRun {
         tasks[id]?.cancel()
         if let sid = panes[i].sessionID { Task { [client] in try? await client.deleteSession(id: sid) } }
         panes[i].sessionID = nil
-        panes[i].messages = [ChatMessage(role: .user, text: first), ChatMessage(role: .assistant)]
+        panes[i].messages = [ChatMessage(role: .user, text: first)] + (mode == .search ? [] : [ChatMessage(role: .assistant)])
         panes[i].status = .waiting
         panes[i].metrics = nil
         panes[i].elapsed = nil
         panes[i].fastest = false
+        panes[i].search = nil
+        panes[i].grade = nil
+        panes[i].html = nil
+        panes[i].previewing = false
         start(id, first, limit: override ?? timeout, badge: false)
     }
 
@@ -275,6 +354,12 @@ final class CompareRun {
         panes[i].messages.append(ChatMessage(role: .assistant))
         panes[i].status = .waiting
         start(id, message, approval: approval, limit: panes[i].timeoutUsed, badge: false)
+    }
+
+    /// Swaps the pane between its conversation and the HTML preview (web togglePanePreview).
+    func togglePreview(_ id: UUID) {
+        guard let i = index(id), panes[i].html != nil else { return }
+        panes[i].previewing.toggle()
     }
 
     func copy(_ id: UUID) {
@@ -403,12 +488,13 @@ final class CompareRun {
 
     // MARK: Export (web: index.js _buildComparisonMarkdown)
 
-    struct ExportEntry { var name: String; var metrics: String?; var text: String }
+    struct ExportEntry { var name: String; var metrics: String?; var text: String; var grade: Bool? = nil }
 
     var exportEntries: [ExportEntry] {
         let names = names
         return panes.enumerated().map { i, pane in
-            ExportEntry(name: names[i], metrics: pane.metrics.flatMap(Self.metricsLabel), text: pane.lastResponse ?? "")
+            ExportEntry(name: names[i], metrics: pane.metrics.flatMap(Self.metricsLabel),
+                        text: pane.lastResponse ?? Self.resultsMarkdown(pane.search), grade: pane.grade)
         }
     }
 
@@ -418,12 +504,18 @@ final class CompareRun {
         var md = "# Compare\n\n**When:** \(when)\n**Type:** \(mode.rawValue)\(blind ? " (blind)" : "")\n"
         md += "**Prompt:**\n\n```\n\(prompt.isEmpty ? "(no prompt yet — run a comparison first)" : prompt)\n```\n\n"
         for e in entries {
-            md += "## \(e.name)\n\n"
+            md += "## \(e.name)\(e.grade.map { $0 ? " ✓" : " ✗" } ?? "")\n\n"
             if let metrics = e.metrics { md += "_\(metrics)_\n\n" }
             md += e.text.isEmpty ? "_(no response)_\n\n" : e.text.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n"
             md += "---\n\n"
         }
         return md
+    }
+
+    /// Search-only panes export their result list.
+    nonisolated static func resultsMarkdown(_ reply: ProviderSearchReply?) -> String {
+        (reply?.results ?? []).enumerated().map { i, r in "\(i + 1). [\(r.title ?? r.url ?? "")](\(r.url ?? "")) — \(r.snippet ?? "")" }
+            .joined(separator: "\n")
     }
 
     func exportMarkdown() -> String {
