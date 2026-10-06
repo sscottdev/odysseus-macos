@@ -26,6 +26,7 @@ struct RootView: View {
         .foregroundStyle(p.fg)
         .font(.ody(13))
         .preferredColorScheme(theme.isLight ? .light : .dark)
+        .modifier(ScreenshotTour(model: model))
         .task(id: supervisor.state) {
             if supervisor.state == .ready { await model.connect() }
         }
