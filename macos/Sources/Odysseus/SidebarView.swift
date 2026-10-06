@@ -49,7 +49,20 @@ struct MainView: View {
             Task { await store.purgeIncognito(keeping: new, model: model) }
             NotificationCenterStore.shared.markRead(new)
         }
-        .task { NotificationCenterStore.shared.start(model: model) }
+        .onChange(of: model.feature) { old, _ in
+            if old == .settings { Task { await Shortcuts.shared.load(model.client) } }
+        }
+        .sheet(isPresented: Binding(get: { Shortcuts.shared.showSheet }, set: { Shortcuts.shared.showSheet = $0 })) {
+            ShortcutsSheet()
+        }
+        .sheet(isPresented: Binding(get: { Onboarding.shared.showing }, set: { if !$0 { Onboarding.shared.finish() } })) {
+            WelcomeSheet()
+        }
+        .task {
+            NotificationCenterStore.shared.start(model: model)
+            Onboarding.shared.showIfFirstRun()
+            await Shortcuts.shared.load(model.client)
+        }
     }
 
     /// Web .sidebar-resize-handle: drag the edge; below 150px collapses to the rail.

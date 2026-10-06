@@ -316,7 +316,7 @@ struct AssistantBody: View {
                 if !round.text.isEmpty {
                     let split = ThinkSplit.split(round.text)
                     if !split.thinking.isEmpty { ThinkingSection(text: split.thinking, time: nil, live: false) }
-                    MarkdownView(split.reply)
+                    MarkdownView(split.reply).censored(text: split.reply)
                 }
             }
             if streaming, message.text.isEmpty, !message.rounds.contains(where: { !$0.thinking.isEmpty }) {

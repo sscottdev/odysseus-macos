@@ -15,11 +15,7 @@ struct OdysseusApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 800)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Chat") { delegate.model.newChat() }.keyboardShortcut("n")
-            }
-        }
+        .commands { OdysseusCommands(model: delegate.model) }
     }
 }
 
