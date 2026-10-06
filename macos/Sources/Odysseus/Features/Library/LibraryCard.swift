@@ -15,7 +15,29 @@ struct LibraryCard: View {
     var body: some View {
         let p = theme.palette
         let selected = store.selecting && store.selected.contains(doc.id)
-        VStack(alignment: .leading, spacing: 6) {
+        let fill: Color = selected ? p.accent.opacity(0.1) : (hover ? p.tint(6) : p.tint(3))
+        let edge: Color = selected ? p.accent.opacity(0.6) : p.border.opacity(0.8)
+        let label: String = "\(doc.displayTitle), \(meta)"
+        cardContent(selected)
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
+        .background(fill, in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(edge))
+        .contentShape(.rect)
+        .onHover { hover = $0 }
+        .onTapGesture(count: 2) { if !store.selecting { store.open(doc) } }
+        .onTapGesture(perform: tap)
+        .contextMenu { menuItems }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { tap() }
+        .accessibilityAction(named: "Open") { store.open(doc) }
+    }
+
+    private func cardContent(_ selected: Bool) -> some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
                 if store.selecting {
                     Image(systemName: selected ? "checkmark.square.fill" : "square")
@@ -43,19 +65,10 @@ struct LibraryCard: View {
             }
             if expanded { expandedBody }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
-        .background(selected ? p.accent.opacity(0.1) : (hover ? p.tint(6) : p.tint(3)), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? p.accent.opacity(0.6) : p.border.opacity(0.8)))
-        .contentShape(.rect)
-        .onHover { hover = $0 }
-        .onTapGesture(count: 2) { if !store.selecting { store.open(doc) } }
-        .onTapGesture {
-            if store.selecting { store.toggleSelected(doc.id) } else { Task { await store.toggleExpand(doc) } }
-        }
-        .contextMenu { menuItems }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(doc.displayTitle), \(meta)")
+    }
+
+    private func tap() {
+        if store.selecting { store.toggleSelected(doc.id) } else { Task { await store.toggleExpand(doc) } }
     }
 
     private var meta: String {

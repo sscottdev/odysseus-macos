@@ -112,11 +112,16 @@ struct DocumentEditorView: View {
                     .overlay(Capsule().stroke(p.accent.opacity(0.45)))
             }
             .buttonStyle(.plain).help("Version history").accessibilityLabel("Version history")
-            Picker("Type", selection: Binding(get: { e.language }, set: { l in Task { await e.setLanguage(l) } })) {
-                ForEach(DocEditorModel.languages, id: \.self) { Text($0).tag($0) }
+            Menu {
+                Picker("Type", selection: Binding(get: { e.language }, set: { l in Task { await e.setLanguage(l) } })) {
+                    ForEach(DocEditorModel.languages, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                LibToolbarLabel(title: e.language, symbol: "chevron.up.chevron.down")
             }
-            .labelsHidden().pickerStyle(.menu).fixedSize().font(.ody(11))
-            .help("Document type")
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help("Document type").accessibilityLabel("Document type")
         }
         .padding(.horizontal, 14).frame(height: 40)
         .overlay(alignment: .bottom) { Rectangle().fill(p.tint(8)).frame(height: 1) }
@@ -234,11 +239,13 @@ struct DocumentEditorView: View {
                 .buttonStyle(.plain).foregroundStyle(p.fg.opacity(0.75)).help("Print or save as PDF (⌘P)")
                 .keyboardShortcut("p", modifiers: .command)
             DocumentExportMenu(model: model, documentID: e.id, beforeExport: { await e.save() }, pdfBacked: e.pdfBacked)
-                .menuStyle(.button).fixedSize().font(.ody(11))
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .font(.ody(11)).foregroundStyle(p.fg.opacity(0.75))
             Menu {
                 Button("Delete document", systemImage: "trash", role: .destructive) { onDeleted() }
-            } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.button).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
+            } label: { Image(systemName: "ellipsis").frame(width: 22, height: 22).contentShape(.rect) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .foregroundStyle(p.fg.opacity(0.75)).accessibilityLabel("More")
             Button { Task { await e.save(force: true) } } label: {
                 Label("Save", systemImage: "square.and.arrow.down").font(.ody(11, .semibold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -561,6 +568,12 @@ private struct DocTextView: NSViewRepresentable {
 
     private func apply(_ tv: NSTextView) {
         if tv.font != font { tv.font = font }
+        // Fira Code ligatures would draw "<!--" / "->" as arrows; show the source as typed.
+        if let storage = tv.textStorage, storage.length > 0,
+           storage.attribute(.ligature, at: 0, effectiveRange: nil) as? Int != 0 {
+            storage.addAttribute(.ligature, value: 0, range: NSRange(location: 0, length: storage.length))
+        }
+        tv.typingAttributes[.ligature] = 0
         tv.textColor = foreground
         tv.insertionPointColor = accent
         tv.selectedTextAttributes = [.backgroundColor: accent.withAlphaComponent(0.25)]

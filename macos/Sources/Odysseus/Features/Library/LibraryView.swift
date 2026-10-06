@@ -295,7 +295,9 @@ private struct LibTabBar: View {
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.accent.opacity(0.45) : p.border.opacity(0.6)))
         .contentShape(.rect)
         .onTapGesture { store.activeTab = id }
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction { store.activeTab = id }
     }
 }
 
