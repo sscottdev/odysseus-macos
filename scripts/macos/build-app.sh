@@ -78,6 +78,22 @@ echo "▶ Installing requirements into the bundled Python"
 "$PY" -m pip uninstall -q -y chromadb-client
 "$PY" -m pip install -q "chromadb==$CHROMADB_VERSION"
 
+# ── 3b. Slim: drop what the app never runs (measured: see git log for this step) ──
+# kubernetes (+ its own deps): only chromadb's distributed mode imports it; the
+# local Chroma server runs without it. pytest/httpx2: test-only entries in
+# requirements.txt. pip/setuptools: the bundle is read-only, nothing installs.
+echo "▶ Slimming"
+"$PY" -m pip uninstall -q -y kubernetes durationpy oauthlib requests-oauthlib websocket-client \
+  pytest pytest-asyncio pluggy iniconfig httpx2 httpcore2 setuptools
+"$PY" -m pip uninstall -q -y pip
+PYLIB="$RES/python/lib/python3.11"
+# Vendored test suites, onnxruntime's model-conversion tooling (inference only
+# needs onnxruntime.capi), and the GUI/installer parts of the stdlib.
+find "$PYLIB/site-packages" -depth -type d \( -name tests -o -name test \) -exec rm -rf {} +
+rm -rf "$PYLIB"/site-packages/onnxruntime/{transformers,quantization,tools} \
+  "$PYLIB"/{idlelib,tkinter,turtledemo,ensurepip} "$PYLIB"/lib-dynload/_tkinter.*.so \
+  "$RES"/python/lib/{tcl9,tcl9.0,tk9.0,itcl4.*,thread3.*,libtcl9.0.dylib,libtcl9tk9.0.dylib}
+
 # ── 4. App source: tracked + untracked-but-not-ignored files, minus dev-only trees ──
 git -C "$REPO" ls-files -co --exclude-standard \
   | grep -vE '^(tests|website|docker|swift|macos|specs|\.github)/' \
@@ -88,15 +104,19 @@ git -C "$REPO" ls-files -co --exclude-standard \
 "$PY" -m compileall -q -j0 "$RES/app" "$RES/python/lib" >/dev/null || true
 
 # ── 5. Sign inside-out: every Mach-O, then the interpreter with its entitlements, then the app ──
+# Hardened runtime only with a real identity (notarization needs it). Ad-hoc
+# signatures have no Team ID, so under the runtime's library validation the
+# app couldn't load its own embedded Sparkle.framework.
 sign() {
-  local ts=()
-  [ "$IDENTITY" != "-" ] && ts=(--timestamp)
-  codesign --force --options runtime ${ts[@]+"${ts[@]}"} --sign "$IDENTITY" "$@"
+  local opts=()
+  [ "$IDENTITY" != "-" ] && opts=(--options runtime --timestamp)
+  codesign --force ${opts[@]+"${opts[@]}"} --sign "$IDENTITY" "$@"
 }
 echo "▶ Signing"
 COUNT=0
 while IFS= read -r -d '' f; do
-  if file -b "$f" | grep -q 'Mach-O'; then sign "$f"; COUNT=$((COUNT + 1)); fi
+  # strip -x drops local symbols (~55 MB across the wheels); the re-sign follows.
+  if file -b "$f" | grep -q 'Mach-O'; then strip -x "$f" 2>/dev/null || true; sign "$f"; COUNT=$((COUNT + 1)); fi
 done < <(find "$RES" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) -print0)
 echo "  $COUNT binaries"
 sign --entitlements "$REPO/macos/Resources/python.entitlements" "$RES/python/bin/python3.11"
