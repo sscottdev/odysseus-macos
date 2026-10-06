@@ -9,6 +9,9 @@
 #                      on this Mac only, Gatekeeper blocks it elsewhere)
 #   NOTARY_PROFILE     notarytool keychain profile; when set, the app and DMG
 #                      are notarized and stapled (needs a real identity)
+#   SPARKLE_FEED_URL, SPARKLE_PUBLIC_KEY
+#                      appcast URL and EdDSA public key for updates; without
+#                      both the app never checks (see scripts/macos/appcast.sh)
 #
 # The bundle is read-only once signed: the app keeps data in
 # ~/Library/Application Support/Odysseus and logs in ~/Library/Logs/Odysseus.
@@ -41,6 +44,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES/app"
 cp "$BIN" "$APP/Contents/MacOS/Odysseus"
 sed "s/__VERSION__/$VERSION/g" "$REPO/macos/Resources/Info.plist" > "$APP/Contents/Info.plist"
+
+# ── Sparkle (updates): framework into Contents/Frameworks, signed in step 5 ──
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$(dirname "$BIN")/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Odysseus"
+[ -n "${SPARKLE_FEED_URL:-}" ] && plutil -replace SUFeedURL -string "$SPARKLE_FEED_URL" "$APP/Contents/Info.plist"
+[ -n "${SPARKLE_PUBLIC_KEY:-}" ] && plutil -replace SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$APP/Contents/Info.plist"
 
 if [ -f "$REPO/assets/branding/odysseus.jpg" ]; then
   TMPIMG="$(mktemp -d)"
@@ -90,6 +100,12 @@ while IFS= read -r -d '' f; do
 done < <(find "$RES" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) -print0)
 echo "  $COUNT binaries"
 sign --entitlements "$REPO/macos/Resources/python.entitlements" "$RES/python/bin/python3.11"
+# Sparkle, inside-out (Sparkle's documented order for Developer ID signing).
+SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+sign "$SPK/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$SPK/XPCServices/Downloader.xpc"
+sign "$SPK/Autoupdate" "$SPK/Updater.app"
+sign "$APP/Contents/Frameworks/Sparkle.framework"
 sign "$APP"
 codesign --verify --deep --strict "$APP"
 

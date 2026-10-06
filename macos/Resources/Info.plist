@@ -22,6 +22,9 @@
     <string>Odysseus listens while you hold the mic button so you can dictate a message.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Odysseus turns your dictation into text for the chat composer.</string>
+    <!-- Sparkle: build-app.sh fills these from SPARKLE_FEED_URL / SPARKLE_PUBLIC_KEY; see scripts/macos/appcast.sh. -->
+    <key>SUFeedURL</key>                    <string>__SPARKLE_FEED_URL__</string>
+    <key>SUPublicEDKey</key>                <string>__SPARKLE_PUBLIC_KEY__</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Odysseus serves its own interface on this Mac and, if you turn on LAN access, to your paired phone.</string>
 </dict>

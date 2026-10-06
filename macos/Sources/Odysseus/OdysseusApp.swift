@@ -19,6 +19,7 @@ struct OdysseusApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Chat") { delegate.model.newChat() }.keyboardShortcut("n")
             }
+            UpdateCommands()
         }
     }
 }
