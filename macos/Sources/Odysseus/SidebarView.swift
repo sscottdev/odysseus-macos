@@ -47,7 +47,9 @@ struct MainView: View {
             // A chat created while incognito is hidden server-side; delete it once left.
             if old == nil, let new, model.incognito { store.markIncognito(new) }
             Task { await store.purgeIncognito(keeping: new, model: model) }
+            NotificationCenterStore.shared.markRead(new)
         }
+        .task { NotificationCenterStore.shared.start(model: model) }
     }
 
     /// Web .sidebar-resize-handle: drag the edge; below 150px collapses to the rail.

@@ -4,6 +4,11 @@ import Foundation
 public struct ServerEvent: Sendable, Equatable {
     public var type: String
     public var payload: JSONValue
+
+    public init(type: String, payload: JSONValue) {
+        self.type = type
+        self.payload = payload
+    }
 }
 
 extension OdysseusClient {

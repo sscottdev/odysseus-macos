@@ -4,6 +4,7 @@ import SwiftUI
 /// Picks what the window shows: backend start-up, first-run setup, login, or the app.
 struct RootView: View {
     @Environment(ThemeStore.self) private var theme
+    @Environment(\.openWindow) private var openWindow
     let supervisor: BackendSupervisor
     let model: AppModel
 
@@ -30,6 +31,7 @@ struct RootView: View {
         .task(id: supervisor.state) {
             if supervisor.state == .ready { await model.connect() }
         }
+        .onAppear { MainWindow.open = openWindow }
     }
 }
 

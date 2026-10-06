@@ -199,7 +199,9 @@ struct SessionListView: View {
 
     private func row(_ s: SessionSummary) -> some View {
         SessionRow(session: s, selected: model.feature == .chat && s.id == model.selectedSessionID,
-                   selecting: store.selecting, checked: store.selection.contains(s.id)) {
+                   selecting: store.selecting, checked: store.selection.contains(s.id),
+                   running: NotificationCenterStore.shared.running.contains(s.id),
+                   unread: NotificationCenterStore.shared.unread.contains(s.id)) {
             if store.selecting {
                 store.selection.formSymmetricDifference([s.id])
             } else {
@@ -374,6 +376,9 @@ struct SessionRow: View {
     let selected: Bool
     var selecting = false
     var checked = false
+    /// Web sidebar dots: a reply streaming (pulsing) or finished unseen (solid).
+    var running = false
+    var unread = false
     let action: () -> Void
     @State private var hover = false
 
@@ -395,7 +400,12 @@ struct SessionRow: View {
                     .lineLimit(1)
                     .foregroundStyle(selected ? p.fg : p.fg.opacity(0.8))
                 Spacer(minLength: 4)
-                if hover || selected {
+                if running || unread {
+                    Circle().fill(p.accent).frame(width: 6, height: 6)
+                        .opacity(running ? 0.5 : 1)
+                        .help(running ? "Reply in progress" : "New reply")
+                        .accessibilityLabel(running ? "Reply in progress" : "New reply")
+                } else if hover || selected {
                     Text(when).font(.ody(9)).foregroundStyle(p.muted)
                 }
             }
