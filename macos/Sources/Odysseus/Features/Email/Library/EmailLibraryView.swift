@@ -715,7 +715,10 @@ struct EmailLibTags: View {
         HStack(spacing: 3) {
             ForEach(shown, id: \.self) { tag in
                 Button {
-                    if tag == "calendar" { openCalendar() } else {
+                    if tag == "calendar" {
+                        CalendarFocus.shared.target = message.calendarEventUids.first
+                        openCalendar()
+                    } else {
                         store.filter = "tag:\(tag)"
                         store.contextChanged()
                     }

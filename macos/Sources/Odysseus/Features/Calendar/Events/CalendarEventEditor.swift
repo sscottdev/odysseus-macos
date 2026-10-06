@@ -10,6 +10,8 @@ struct CalendarEventEditor: View {
     let model: AppModel
     var eventID: String? = nil
     var day: Date = .now
+    /// Fields for a new event (quick add, a swept range).
+    var prefill: EventForm? = nil
 
     @Environment(ThemeStore.self) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -27,7 +29,7 @@ struct CalendarEventEditor: View {
     var body: some View {
         Loadable(state: state, retry: { Task { await load() } }) { loaded in
             EventFormView(model: model, event: loaded.event, calendars: loaded.calendars,
-                          form: loaded.event.map(EventForm.init(event:)) ?? EventForm(day: day)) { dismiss() }
+                          form: loaded.event.map(EventForm.init(event:)) ?? prefill ?? EventForm(day: day)) { dismiss() }
         }
         .overlay(alignment: .topTrailing) {
             OdyIconButton(symbol: "xmark", label: "Cancel") { dismiss() }

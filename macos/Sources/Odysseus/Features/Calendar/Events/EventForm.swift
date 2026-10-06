@@ -44,6 +44,28 @@ struct EventForm: Equatable {
         exactReminder = start.addingTimeInterval(-3600)
     }
 
+    /// A new event over a swept range (web `_showEventFormForRange`).
+    init(start: Date, end: Date) {
+        self.start = start
+        self.end = end
+        exactReminder = start.addingTimeInterval(-3600)
+    }
+
+    /// A new event from quick add's parse (web: the quick-add submit fills the form).
+    init(quick q: QuickParsedEvent, fallbackDay: Date, calendar: Calendar = .current) {
+        self.init(day: fallbackDay, calendar: calendar)
+        summary = q.summary ?? ""
+        location = q.location ?? ""
+        description = q.description ?? ""
+        allDay = q.allDay ?? false
+        if let s = q.dtstart.flatMap(Self.parse) {
+            let e = q.dtend.flatMap(Self.parse) ?? (allDay ? s : s.addingTimeInterval(3600))
+            start = s
+            end = max(e, s)
+            exactReminder = s.addingTimeInterval(-3600)
+        }
+    }
+
     init(event: CalendarEventDetail) {
         let s = Self.parse(event.dtstart) ?? .now
         start = s

@@ -9,6 +9,7 @@ struct DayDetail: View {
     let day: String
     let open: (CalendarEvent) -> Void
     let create: (Date) -> Void
+    var delete: ((CalendarEvent) -> Void)?
 
     var body: some View {
         let p = theme.palette
@@ -35,12 +36,12 @@ struct DayDetail: View {
                         Text("\(results.count) result\(results.count == 1 ? "" : "s")").font(.ody(10)).foregroundStyle(p.muted)
                         if results.isEmpty { empty("No events match") }
                         ForEach(results) { e in
-                            EventItem(cal: cal, event: e, showDate: true).onTapGesture { open(e) }
+                            EventItem(cal: cal, event: e, showDate: true, open: open, delete: delete).onTapGesture { open(e) }
                         }
                     } else {
                         let events = cal.events(on: day)
                         if events.isEmpty { empty("No events") }
-                        ForEach(events) { e in EventItem(cal: cal, event: e).onTapGesture { open(e) } }
+                        ForEach(events) { e in EventItem(cal: cal, event: e, open: open, delete: delete).onTapGesture { open(e) } }
                     }
                 }
             }
@@ -60,6 +61,7 @@ struct AgendaList: View {
     @Environment(ThemeStore.self) private var theme
     let cal: CalendarGridModel
     let open: (CalendarEvent) -> Void
+    var delete: ((CalendarEvent) -> Void)?
 
     var body: some View {
         let p = theme.palette
@@ -79,7 +81,7 @@ struct AgendaList: View {
                         }
                         .font(.ody(12, .semibold))
                         if g.events.isEmpty { Text("No events").font(.ody(11)).opacity(0.3) }
-                        ForEach(g.events) { e in EventItem(cal: cal, event: e).onTapGesture { open(e) } }
+                        ForEach(g.events) { e in EventItem(cal: cal, event: e, open: open, delete: delete).onTapGesture { open(e) } }
                     }
                 }
             }
@@ -100,6 +102,8 @@ struct EventItem: View {
     let cal: CalendarGridModel
     let event: CalendarEvent
     var showDate = false
+    var open: ((CalendarEvent) -> Void)?
+    var delete: ((CalendarEvent) -> Void)?
     @State private var hover = false
 
     var body: some View {
@@ -112,6 +116,16 @@ struct EventItem: View {
                 if let loc = event.location, !loc.isEmpty { Text(loc).font(.ody(11)).opacity(0.58) }
             }
             Spacer(minLength: 0)
+            if let open, let delete {
+                Menu { EventMenu(event: event, open: open, delete: delete) } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 11, weight: .bold)).foregroundStyle(p.muted)
+                        .frame(width: 22, height: 18).contentShape(.rect)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .opacity(hover ? 1 : 0.5)
+                .help("More")
+                .accessibilityLabel("More actions for \(event.summary)")
+            }
         }
         .padding(.horizontal, 9).padding(.vertical, 8)
         .background(p.tint(hover ? 8 : 3.5), in: .rect(cornerRadius: 6))

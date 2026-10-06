@@ -11,6 +11,17 @@ struct TimeGrid: View {
     @Binding var hourHeight: Double
     let open: (CalendarEvent) -> Void
     let create: (Date) -> Void
+    /// Drag results: new start (nil = unchanged) and end, plus an undo label.
+    var retime: (CalendarEvent, Date?, Date, String) -> Void = { _, _, _, _ in }
+    var createRange: (Date, Date) -> Void = { _, _ in }
+    var delete: (CalendarEvent) -> Void = { _ in }
+
+    /// A block being dragged (move) or stretched (resize), or a range being swept.
+    private struct Drag: Equatable { var uid: String; var offset: CGSize; var resize: Bool }
+    private struct Sweep: Equatable { var day: String; var y0: CGFloat; var y1: CGFloat }
+    @State private var drag: Drag?
+    @State private var sweep: Sweep?
+    @State private var columnWidth: CGFloat = 100
 
     static let zoomRange = 28.0...120.0
     private let rail: CGFloat = 56
@@ -38,6 +49,7 @@ struct TimeGrid: View {
                             ForEach(days, id: \.self) { day in
                                 Rectangle().fill(p.border).frame(width: 1)
                                 column(day)
+                                    .zIndex(drag.map { d in cal.events(on: day).contains { $0.uid == d.uid } } == true ? 1 : 0)
                             }
                         }
                     } header: {
@@ -134,17 +146,73 @@ struct TimeGrid: View {
             }
             .contentShape(.rect)
             .onTapGesture { location in
-                // Click an empty slot: new event at that quarter hour (web drag-to-create).
+                // Click an empty slot: new event at that quarter hour.
                 let minute = Int((location.y / perMinute / 15).rounded(.down)) * 15
                 create(cal.date(day).addingTimeInterval(Double(minute) * 60))
             }
+            // Sweep an empty stretch to create an event for exactly that range (web drag-to-create).
+            .gesture(DragGesture(minimumDistance: 4)
+                .onChanged { v in sweep = Sweep(day: day, y0: v.startLocation.y, y1: v.location.y) }
+                .onEnded { v in
+                    sweep = nil
+                    let r = CalendarEditing.range(fromY: v.startLocation.y, toY: v.location.y, perMinute: perMinute)
+                    let d = cal.date(day)
+                    createRange(d.addingTimeInterval(Double(r.start) * 60), d.addingTimeInterval(Double(r.end) * 60))
+                })
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
+            if let sweep, sweep.day == day {
+                let r = CalendarEditing.range(fromY: sweep.y0, toY: sweep.y1, perMinute: perMinute)
+                Text("\(Self.hhmm(r.start)) – \(Self.hhmm(r.end))")
+                    .font(.ody(10.5, .semibold)).monospacedDigit().foregroundStyle(p.accent)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(height: Double(r.end - r.start) * perMinute, alignment: .top)
+                    .background(p.accent.opacity(0.15), in: .rect(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.accent, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .padding(.horizontal, 2)
+                    .offset(y: Double(r.start) * perMinute)
+                    .allowsHitTesting(false)
+            }
             ForEach(timed) { e in
                 let m = cal.minutes(e, on: day)
+                let active = drag?.uid == e.uid ? drag : nil
+                let stretch = active?.resize == true ? active!.offset.height : 0
+                let shift = active?.resize == false ? active!.offset : .zero
                 TimeBlock(event: e, color: cal.color(e, fallback: p.accent), day: day, cal: cal)
-                    .frame(height: max(18, Double(m.end - m.start) * perMinute))
+                    .frame(height: max(18, Double(m.end - m.start) * perMinute + stretch))
+                    .overlay(alignment: .bottom) {
+                        // Bottom edge: drag to change the end time (web .cal-wk-block-resize).
+                        Color.clear.frame(height: 6).contentShape(.rect)
+                            .pointerStyle(.frameResize(position: .bottom))
+                            .gesture(DragGesture(minimumDistance: 1)
+                                .onChanged { v in drag = Drag(uid: e.uid, offset: v.translation, resize: true) }
+                                .onEnded { v in
+                                    drag = nil
+                                    if let end = CalendarEditing.resized(e, on: cal.date(day), endMinute: m.end,
+                                                                          minuteDelta: v.translation.height / perMinute, calendar: cal.cal) {
+                                        retime(e, nil, end, "Resize Event")
+                                    }
+                                })
+                            .accessibilityHidden(true)
+                    }
                     .padding(.horizontal, 2)
-                    .offset(y: Double(m.start) * perMinute)
+                    .offset(x: shift.width, y: Double(m.start) * perMinute + shift.height)
+                    .opacity(active != nil && active?.resize == false ? 0.85 : 1)
+                    .shadow(color: .black.opacity(active == nil ? 0 : 0.3), radius: 6, y: 3)
+                    .zIndex(active == nil ? 0 : 1)
                     .onTapGesture { open(e) }
+                    // Drag the block to another time or day (web week-view block move).
+                    .gesture(DragGesture(minimumDistance: 4)
+                        .onChanged { v in drag = Drag(uid: e.uid, offset: v.translation, resize: false) }
+                        .onEnded { v in
+                            drag = nil
+                            let dayDelta = Int((v.translation.width / max(1, columnWidth + 1)).rounded())
+                            if let r = CalendarEditing.moved(e, dayDelta: dayDelta, minuteDelta: v.translation.height / perMinute,
+                                                             calendar: cal.cal) {
+                                retime(e, r.start, r.end, "Move Event")
+                            }
+                        })
+                    .contextMenu { EventMenu(event: e, open: open, delete: delete) }
             }
             if day == cal.today {
                 TimelineView(.everyMinute) { ctx in
@@ -163,6 +231,8 @@ struct TimeGrid: View {
         .frame(height: 24 * hourHeight, alignment: .top)
         .background(isRestDay(day) ? Color.mix(p.fg, p.bg, 0.025) : p.bg)
     }
+
+    static func hhmm(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60, minutes % 60) }
 
     private func hourLabel(_ h: Int) -> String {
         (cal.cal.date(bySettingHour: h, minute: 0, second: 0, of: .now) ?? .now).formatted(.dateTime.hour())

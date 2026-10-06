@@ -16,23 +16,30 @@ struct CalendarView: View {
     @State private var notice: String?
     @AppStorage("cal-wk-hour-px") private var hourHeight = 64.0
     @FocusState private var focused: Bool
+    @Environment(\.undoManager) private var undoManager
+    @State private var quickAdd = ""
+    @State private var parsing = false
+    @State private var confirmDelete: CalendarEvent?
+    @State private var focus = CalendarFocus.shared
 
     struct EditorTarget: Identifiable {
         let id = UUID()
         let eventID: String?
         let day: Date
+        var prefill: EventForm?
     }
 
     var body: some View {
         FeatureScreen(Feature.calendar.title, symbol: Feature.calendar.symbol) {
             VStack(alignment: .leading, spacing: 8) {
                 toolbar
+                quickAddRow
                 if showFilters, cal.calendarList.count > 1 { filterChips }
                 Loadable(state: cal.calendars, retry: { Task { await cal.load(model.client) } }) { _ in
                     grid
                 }
                 if [.day, .week, .month].contains(cal.mode), let day = cal.selectedDay {
-                    DayDetail(cal: cal, day: day, open: openEvent, create: newEvent)
+                    DayDetail(cal: cal, day: day, open: openEvent, create: newEvent, delete: { confirmDelete = $0 })
                 }
             }
             .padding(16)
@@ -48,8 +55,20 @@ struct CalendarView: View {
             try? await Task.sleep(for: .milliseconds(250))
             await cal.loadSearchPool(model.client)
         }
+        .task(id: focus.target) { await focusTarget() }
+        .confirmationDialog("Delete \"\(confirmDelete?.summary ?? "")\"?",
+                            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
+            if let e = confirmDelete {
+                if Self.isRecurring(e) {
+                    Button("Delete This Occurrence", role: .destructive) { delete(e, occurrenceOnly: true) }
+                    Button("Delete All in Series", role: .destructive) { delete(e, occurrenceOnly: false) }
+                } else {
+                    Button("Delete", role: .destructive) { delete(e, occurrenceOnly: false) }
+                }
+            }
+        }
         .sheet(item: $editor, onDismiss: { Task { await cal.loadEvents(model.client) } }) { target in
-            CalendarEventEditor(model: model, eventID: target.eventID, day: target.day)
+            CalendarEventEditor(model: model, eventID: target.eventID, day: target.day, prefill: target.prefill)
                 .frame(minWidth: 520, minHeight: 480)
         }
         .sheet(isPresented: $showAccounts, onDismiss: { Task { await cal.refresh(model.client) } }) {
@@ -120,6 +139,40 @@ struct CalendarView: View {
         .foregroundStyle(p.fg)
     }
 
+    // MARK: Quick add (web .cal-quickadd-row)
+
+    private var quickAddRow: some View {
+        let p = theme.palette
+        return HStack(spacing: 6) {
+            Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(p.accent)
+            TextField("Quick add — return home to Ithaca 1pm tmrw ↩", text: $quickAdd)
+                .textFieldStyle(.plain).font(.ody(11))
+                .onSubmit { Task { await submitQuickAdd() } }
+                .onExitCommand { quickAdd = "" }
+                .disabled(parsing)
+            if parsing { ProgressView().controlSize(.mini) }
+        }
+        .padding(.horizontal, 8).frame(height: 26)
+        .background(Color.mix(p.fg, p.bg, 0.04), in: .rect(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+    }
+
+    /// POST /api/calendar/quick-parse, then the event form opens pre-filled to check.
+    private func submitQuickAdd() async {
+        let text = quickAdd.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, !parsing else { return }
+        parsing = true
+        defer { parsing = false }
+        do {
+            let parsed = try await model.client.quickParseCalendarEvent(text)
+            let form = EventForm(quick: parsed, fallbackDay: cal.date(cal.selectedDay ?? cal.today))
+            editor = EditorTarget(eventID: nil, day: form.start, prefill: form)
+            quickAdd = ""
+        } catch {
+            notice = "Quick add: \(AppModel.describe(error))"
+        }
+    }
+
     // MARK: Filter chips (web .cal-filters / .cal-filter-item)
 
     private var filterChips: some View {
@@ -152,12 +205,13 @@ struct CalendarView: View {
 
     @ViewBuilder private var grid: some View {
         switch cal.mode {
-        case .month: MonthGrid(cal: cal, open: openEvent)
+        case .month: MonthGrid(cal: cal, open: openEvent, move: moveToDay, delete: { confirmDelete = $0 })
         case .week: TimeGrid(cal: cal, days: cal.days(from: cal.range.start, count: 7), hourHeight: $hourHeight,
-                             open: openEvent, create: newEvent)
-        case .day: TimeGrid(cal: cal, days: [cal.anchor], hourHeight: $hourHeight, open: openEvent, create: newEvent)
+                             open: openEvent, create: newEvent, retime: retime, createRange: newRange, delete: { confirmDelete = $0 })
+        case .day: TimeGrid(cal: cal, days: [cal.anchor], hourHeight: $hourHeight, open: openEvent, create: newEvent,
+                            retime: retime, createRange: newRange, delete: { confirmDelete = $0 })
         case .year: YearGrid(cal: cal)
-        case .agenda: AgendaList(cal: cal, open: openEvent)
+        case .agenda: AgendaList(cal: cal, open: openEvent, delete: { confirmDelete = $0 })
         }
     }
 
@@ -167,7 +221,85 @@ struct CalendarView: View {
         editor = EditorTarget(eventID: e.uid, day: cal.date(e.allDay ? e.dtstart : e.startLocal(calendar: cal.cal).day))
     }
 
-    private func newEvent(_ day: Date) { editor = EditorTarget(eventID: nil, day: day) }
+    /// A day, or (from a clicked week/day slot) a start time: then an hour from there.
+    private func newEvent(_ day: Date) {
+        let timed = day != cal.cal.startOfDay(for: day)
+        editor = EditorTarget(eventID: nil, day: day, prefill: timed ? EventForm(start: day, end: day.addingTimeInterval(3600)) : nil)
+    }
+
+    private func newRange(_ start: Date, _ end: Date) {
+        editor = EditorTarget(eventID: nil, day: start, prefill: EventForm(start: start, end: end))
+    }
+
+    // MARK: Direct edits with undo (web _calUndoStack, ⌘Z)
+
+    private func retime(_ e: CalendarEvent, _ start: Date?, _ end: Date, _ label: String) {
+        setTimes(e.uid, start.map(CalendarEditing.stamp), CalendarEditing.stamp(end),
+                 previous: (e.dtstart, e.dtend), label: label)
+    }
+
+    /// Month drag-and-drop: same times, another day (web `_shiftDT`).
+    private func moveToDay(_ uid: String, _ day: String) {
+        guard let e = cal.events.first(where: { $0.uid == uid }) else { return }
+        let from = e.allDay ? e.dtstart : e.startLocal(calendar: cal.cal).day
+        let diff = cal.cal.dateComponents([.day], from: cal.date(from), to: cal.date(day)).day ?? 0
+        guard diff != 0 else { return }
+        setTimes(uid, CalendarEditing.shifted(e.dtstart, days: diff, calendar: cal.cal),
+                 CalendarEditing.shifted(e.dtend, days: diff, calendar: cal.cal), previous: (e.dtstart, e.dtend), label: "Move Event")
+    }
+
+    /// Saves new times and registers the inverse with the window's undo manager,
+    /// so ⌘Z (and Edit › Undo / Redo) step back and forth.
+    private func setTimes(_ uid: String, _ start: String?, _ end: String?, previous: (String, String), label: String) {
+        let client = model.client
+        Task {
+            do {
+                try await client.retimeCalendarEvent(uid: uid, dtstart: start, dtend: end)
+                notice = "\(label == "Move Event" ? "Moved" : "Resized") — ⌘Z to undo"
+            } catch {
+                notice = "Couldn't save: \(AppModel.describe(error))"
+                await cal.loadEvents(client)
+                return
+            }
+            await cal.loadEvents(client)
+            let now = (start ?? previous.0, end ?? previous.1)
+            undoManager?.registerUndo(withTarget: cal) { _ in
+                MainActor.assumeIsolated { setTimes(uid, previous.0, previous.1, previous: now, label: label) }
+            }
+            undoManager?.setActionName(label)
+        }
+    }
+
+    static func isRecurring(_ e: CalendarEvent) -> Bool {
+        !(e.rrule ?? "").isEmpty || e.isRecurrence == true || e.uid.contains("::")
+    }
+
+    private func delete(_ e: CalendarEvent, occurrenceOnly: Bool) {
+        let client = model.client
+        Task {
+            do {
+                try await client.deleteCalendarEvent(uid: e.uid, occurrenceOnly: occurrenceOnly)
+                notice = "Deleted \(e.summary)"
+            } catch { notice = "Delete failed: \(AppModel.describe(error))" }
+            await cal.loadEvents(client)
+        }
+    }
+
+    /// Another area asked for one event (web `openCalendarTo(uid)`): show its day
+    /// in month view and open it.
+    private func focusTarget() async {
+        guard let uid = focus.target else { return }
+        focus.target = nil
+        guard let e = try? await CalendarEventEditor.find(uid, near: .now, model.client) else {
+            notice = "That event is no longer in the calendar"
+            return
+        }
+        let day = e.allDay ? String(e.dtstart.prefix(10)) : CalendarDay.local(e.dtstart, calendar: cal.cal).day
+        cal.show(.month)
+        cal.anchor = day
+        cal.select(day)
+        editor = EditorTarget(eventID: e.uid, day: cal.date(day))
+    }
 
     /// Web: window.open(/api/calendar/export/{id}); natively a save panel.
     private func export(_ c: CalendarInfo) async {
