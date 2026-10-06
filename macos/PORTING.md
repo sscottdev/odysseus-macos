@@ -43,6 +43,14 @@ uncertain ones optional. Use `JSONValue` for free-form payloads.
 
 ## Running it
 
+**Shared backend (default).** Many agents port in parallel, so one test backend is
+shared: `http://127.0.0.1:7900` (auth off, Apfel registered, ChromaDB on 8200). Point
+the app at it with `ODYSSEUS_PORT=7900`; the app sees a live server and attaches
+instead of starting its own. Don't stop it. Prefix data you create with your area
+name so it's recognisable. Only agents that change Python code run their own
+backend, as below. Build with `swift build -j 4` to keep memory in check.
+
+
 Each porting worktree gets its own ports and scratch data, so several can run at once:
 
 ```sh
