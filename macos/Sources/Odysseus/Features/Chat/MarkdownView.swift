@@ -81,7 +81,7 @@ struct BlockView: View, Equatable {
             }
         case let .math(tex):
             ScrollView(.horizontal) {
-                Text(LaTeX.render(tex)).font(.ody(14)).textSelection(.enabled)
+                MathBlock(tex: tex).font(.ody(14)).textSelection(.enabled)
                     .padding(.vertical, 6).padding(.horizontal, 10)
             }
             .frame(maxWidth: .infinity)
@@ -89,6 +89,8 @@ struct BlockView: View, Equatable {
             .help(tex)
         case let .image(alt, url):
             ChatImage(path: url).accessibilityLabel(alt.isEmpty ? "Image" : alt)
+        case let .details(summary, blocks):
+            DetailsBlock(summary: summary, blocks: blocks)
         case .rule:
             LinearGradient(colors: [.clear, p.border, .clear], startPoint: .leading, endPoint: .trailing)
                 .frame(height: 1).padding(.vertical, 4)
@@ -125,6 +127,74 @@ enum Inline {
             if link { a[range].foregroundColor = c.function }
         }
         return a
+    }
+}
+
+/// Display math: matrices and aligned rows as a grid, top-level fractions stacked,
+/// the rest as Unicode (see `LaTeX`).
+struct MathBlock: View {
+    @Environment(ThemeStore.self) private var theme
+    let tex: String
+
+    var body: some View {
+        if let g = LaTeX.grid(tex) {
+            HStack(spacing: 6) {
+                if !g.open.isEmpty { Text(g.open).font(.ody(14 + CGFloat(g.rows.count) * 6, .light)) }
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                    ForEach(Array(g.rows.enumerated()), id: \.offset) { _, row in
+                        GridRow { ForEach(Array(row.enumerated()), id: \.offset) { _, cell in Text(cell) } }
+                    }
+                }
+                if !g.close.isEmpty { Text(g.close).font(.ody(14 + CGFloat(g.rows.count) * 6, .light)) }
+            }
+        } else {
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(Array(LaTeX.pieces(tex).enumerated()), id: \.offset) { _, piece in
+                    switch piece {
+                    case let .text(t): Text(t)
+                    case let .frac(a, b):
+                        VStack(spacing: 1) {
+                            Text(a)
+                            Rectangle().fill(theme.palette.fg.opacity(0.7)).frame(height: 1)
+                            Text(b)
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `<details>`: open by default; the summary toggles it.
+struct DetailsBlock: View {
+    @Environment(ThemeStore.self) private var theme
+    let summary: String
+    let blocks: [MDBlock]
+    @State private var open = true
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(Motion.fast) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text(summary).font(.ody(12, .semibold))
+                }
+                .foregroundStyle(p.fg)
+            }
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b) }
+                }
+                .padding(.leading, 15)
+            }
+        }
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.tint(3), in: .rect(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
     }
 }
 
@@ -176,6 +246,7 @@ struct CodeBlock: View {
     @State private var edited: String?
     @State private var output: (text: String, error: Bool)?
     @State private var running = false
+    @State private var showSource = false
 
     static let runnable: Set<String> = ["python", "py", "bash", "sh", "shell", "zsh", "javascript", "js"]
 
@@ -183,6 +254,8 @@ struct CodeBlock: View {
         let p = theme.palette
         let source = edited ?? code
         let mermaid = lang.lowercased() == "mermaid"
+        // Drawn once the fence closes, like the web (chat.js:4166 renders after streaming).
+        let chart = mermaid && highlighted ? Flowchart(source) : nil
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Text(lang.isEmpty ? "code" : lang).font(.ody(10)).foregroundStyle(p.muted)
@@ -190,6 +263,7 @@ struct CodeBlock: View {
                 if highlighted, Self.runnable.contains(lang.lowercased()) {
                     headerButton(running ? "Running…" : "Run") { run(source) }.disabled(running)
                 }
+                if chart != nil { headerButton(showSource ? "Diagram" : "Source") { showSource.toggle() } }
                 if highlighted { headerButton(editing ? "Save" : "Edit") { editing.toggle() } }
                 headerButton(copied ? "Copied" : "Copy") {
                     NSPasteboard.general.clearContents()
@@ -199,11 +273,14 @@ struct CodeBlock: View {
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
-            if mermaid {
-                Text("Mermaid diagrams aren't drawn natively yet; showing the source.")
+            if mermaid, highlighted, chart == nil {
+                Text("Only Mermaid flowcharts are drawn natively; showing the source.")
                     .font(.ody(10)).foregroundStyle(p.muted).padding(.horizontal, 10).padding(.bottom, 4)
             }
-            if editing {
+            if let chart, !showSource, !editing {
+                ScrollView(.horizontal) { FlowchartView(chart: chart) }
+                    .frame(maxWidth: .infinity)
+            } else if editing {
                 TextEditor(text: Binding(get: { edited ?? code }, set: { edited = $0 }))
                     .font(.ody(12)).scrollContentBackground(.hidden)
                     .frame(minHeight: 80).padding(.horizontal, 6).padding(.bottom, 8)

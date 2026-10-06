@@ -12,6 +12,8 @@ indirect enum MDBlock: Equatable {
     case table(header: [String], align: [MDAlign], rows: [[String]])
     case math(String)
     case image(alt: String, url: String)
+    /// `<details>` (open by default, like markdown.js:732-737) with its `<summary>`.
+    case details(summary: String, blocks: [MDBlock])
     case rule
 }
 
@@ -88,6 +90,14 @@ enum Markdown {
 
             if trimmed.isEmpty { flushPara(); i += 1; continue }
 
+            if trimmed.lowercased().hasPrefix("<details") {
+                flushPara()
+                let (block, next) = details(lines, from: i)
+                blocks.append(block)
+                i = next
+                continue
+            }
+
             if let h = heading(trimmed) { flushPara(); blocks.append(h); i += 1; continue }
 
             if isRule(trimmed) { flushPara(); blocks.append(.rule); i += 1; continue }
@@ -141,6 +151,34 @@ enum Markdown {
         }
         flushPara()
         return blocks
+    }
+
+    // MARK: Details
+
+    /// Collects a `<details>` block up to its matching `</details>` (or the end, while
+    /// streaming). The web passes the inside through as HTML; natively it's markdown.
+    static func details(_ lines: [String], from start: Int) -> (MDBlock, Int) {
+        var depth = 0, body: [String] = [], i = start
+        while i < lines.count {
+            let lower = lines[i].lowercased()
+            depth += lower.components(separatedBy: "<details").count - 1
+            depth -= lower.components(separatedBy: "</details>").count - 1
+            body.append(lines[i])
+            i += 1
+            if depth <= 0 { break }
+        }
+        var text = body.joined(separator: "\n")
+        var summary = "Details"
+        if let r = text.range(of: #"<summary[^>]*>([\s\S]*?)</summary>"#, options: [.regularExpression, .caseInsensitive]) {
+            summary = String(text[r]).replacingOccurrences(of: #"</?summary[^>]*>"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            text.removeSubrange(r)
+        }
+        // Drop only the outer tags; nested <details> stay for the recursive parse.
+        if let open = text.range(of: #"<details[^>]*>"#, options: [.regularExpression, .caseInsensitive]) { text.removeSubrange(open) }
+        if let close = text.range(of: "</details>", options: [.caseInsensitive, .backwards]) { text.removeSubrange(close) }
+        text = text.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+        return (.details(summary: summary, blocks: parse(text)), i)
     }
 
     // MARK: Lists
@@ -302,6 +340,13 @@ enum LaTeX {
         "quad": "  ", "qquad": "    ", ",": " ", ";": " ", "!": "", "left": "", "right": "", "displaystyle": "",
         "{": "{", "}": "}", "%": "%", "$": "$", "\\": "\n",
     ]
+    static let doubleStruck: [Character: Character] = [
+        "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "P": "ℙ", "H": "ℍ", "E": "𝔼", "1": "𝟙",
+    ]
+    static let accents: [String: String] = [
+        "hat": "\u{0302}", "widehat": "\u{0302}", "bar": "\u{0304}", "overline": "\u{0305}", "vec": "\u{20D7}",
+        "dot": "\u{0307}", "ddot": "\u{0308}", "tilde": "\u{0303}", "widetilde": "\u{0303}", "underline": "\u{0332}",
+    ]
     static let sup: [Character: Character] = [
         "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
         "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ", "x": "ˣ", "T": "ᵀ",
@@ -357,8 +402,13 @@ enum LaTeX {
                     let a = group(), b = group()
                     out += (a.count > 1 ? "(\(a))" : a) + "/" + (b.count > 1 ? "(\(b))" : b)
                 case "sqrt": out += "√(" + group() + ")"
-                case "text", "mathrm", "mathbf", "mathit", "mathbb", "mathcal", "operatorname", "textbf", "boldsymbol":
+                case "mathbb": out += String(group().map { doubleStruck[$0] ?? $0 })
+                case "text", "mathrm", "mathbf", "mathit", "mathcal", "operatorname", "textbf", "boldsymbol", "textit", "mathsf":
                     out += group()
+                case let a where accents[a] != nil:
+                    // Combining mark after each character: \hat{x} → x̂, \overline{AB} → A̅B̅.
+                    let mark = accents[a]!
+                    out += group().map { String($0) + mark }.joined()
                 case "begin", "end": _ = group()
                 default: out += symbols[name] ?? name
                 }
@@ -369,6 +419,62 @@ enum LaTeX {
             default: out.append(c); i += 1
             }
         }
+        return out
+    }
+
+    /// Display math laid out natively: environments (matrix, aligned, cases) become
+    /// rows of cells; a top-level `\frac` is stacked. Everything else is linear Unicode.
+    enum Piece: Equatable {
+        case text(String)
+        case frac(String, String)
+    }
+
+    /// Rows × cells when the expression is an array-like environment, with its delimiters.
+    static func grid(_ tex: String) -> (open: String, rows: [[String]], close: String)? {
+        guard let m = tex.firstMatch(of: /\\begin\{(\w+\*?)\}(?:\{[^}]*\})?([\s\S]*?)\\end\{\1\}/) else { return nil }
+        let env = String(m.1)
+        let brackets: [String: (String, String)] = ["pmatrix": ("(", ")"), "bmatrix": ("[", "]"), "Bmatrix": ("{", "}"),
+                                                    "vmatrix": ("|", "|"), "Vmatrix": ("‖", "‖"), "cases": ("{", "")]
+        let rows = m.2.components(separatedBy: "\\\\")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "\\hline" }
+            .map { $0.components(separatedBy: "&").map { render($0.trimmingCharacters(in: .whitespaces)) } }
+        guard !rows.isEmpty else { return nil }
+        let (o, c) = brackets[env] ?? ("", "")
+        return (o, rows, c)
+    }
+
+    /// Splits at top-level `\frac{a}{b}` so each fraction can stack.
+    static func pieces(_ tex: String) -> [Piece] {
+        var out: [Piece] = [], buf = ""
+        var rest = Substring(tex)
+        func braced(_ s: inout Substring) -> String? {
+            s = s.drop { $0 == " " }
+            guard s.first == "{" else { return nil }
+            var depth = 0
+            for (k, ch) in zip(s.indices, s) {
+                if ch == "{" { depth += 1 } else if ch == "}" { depth -= 1 }
+                if depth == 0 {
+                    let inner = String(s[s.index(after: s.startIndex)..<k])
+                    s = s[s.index(after: k)...]
+                    return inner
+                }
+            }
+            return nil
+        }
+        while !rest.isEmpty {
+            if let cmd = ["\\dfrac", "\\tfrac", "\\frac"].first(where: { rest.hasPrefix($0) }) {
+                var after = rest.dropFirst(cmd.count)
+                if let a = braced(&after), let b = braced(&after) {
+                    if !buf.isEmpty { out.append(.text(render(buf))); buf = "" }
+                    out.append(.frac(render(a), render(b)))
+                    rest = after
+                    continue
+                }
+            }
+            buf.append(rest.removeFirst())
+        }
+        if !buf.isEmpty { out.append(.text(render(buf))) }
         return out
     }
 
@@ -386,9 +492,13 @@ enum LaTeX {
                 out += "`" + render(String(rest[rest.index(rest.startIndex, offsetBy: 2)..<end.lowerBound])) + "`"
                 rest = rest[end.upperBound...]; continue
             }
+            // Pandoc rule (markdown.js:771-791): no space inside either delimiter, no digit
+            // right after the closing one, one line only. "$5 to $10" stays text.
             if rest.hasPrefix("$"), !rest.hasPrefix("$$"), let next = rest.dropFirst().firstIndex(of: "$") {
                 let body = rest[rest.index(after: rest.startIndex)..<next]
-                if let f = body.first, let l = body.last, f != " ", l != " ", !(body.first?.isNumber ?? false) || body.contains(where: { "\\^_=+".contains($0) }) {
+                let after = rest[rest.index(after: next)...].first
+                if let f = body.first, let l = body.last, !f.isWhitespace, !l.isWhitespace, !body.contains("\n"),
+                   !(after?.isNumber ?? false) {
                     out += "`" + render(String(body)) + "`"
                     rest = rest[rest.index(after: next)...]; continue
                 }

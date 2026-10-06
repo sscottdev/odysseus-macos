@@ -91,4 +91,46 @@ import Testing
         #expect(Emoji.textify("done 🎉") == "done :tada:")
         #expect(Emoji.textify("plain © text") == "plain © text")
     }
+
+    @Test func detailsBlock() {
+        let blocks = Markdown.parse("before\n\n<details>\n<summary>More</summary>\n\n- a\n- b\n</details>\n\nafter")
+        #expect(blocks.count == 3)
+        guard case let .details(summary, inner) = blocks[1] else { Issue.record("got \(blocks)"); return }
+        #expect(summary == "More")
+        #expect(inner.count == 1)
+        #expect(blocks[2] == .paragraph("after"))
+    }
+
+    @Test func inlineMathFollowsPandocRule() {
+        #expect(LaTeX.inline("costs $5 to $10 today") == "costs $5 to $10 today")
+        #expect(LaTeX.inline("so $x^2$ grows") == "so `x²` grows")
+        #expect(LaTeX.inline("$\\hat{x}$ and $\\mathbb{R}$") == "`x\u{0302}` and `ℝ`")
+    }
+
+    @Test func displayMathLayout() {
+        #expect(LaTeX.pieces("y = \\frac{a}{b}") == [.text("y = "), .frac("a", "b")])
+        let g = LaTeX.grid("\\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}")
+        #expect(g?.open == "(")
+        #expect(g?.rows == [["1", "0"], ["0", "1"]])
+    }
+
+    @Test func mermaidFlowchart() {
+        let chart = Flowchart("""
+        graph TD
+          A[Start] --> B{Ok?}
+          B -->|yes| C(Done)
+          B -- no --> A
+          C -.-> D((End))
+        """)
+        #expect(chart?.horizontal == false)
+        #expect(chart?.nodes.map(\.label) == ["Start", "Ok?", "Done", "End"])
+        #expect(chart?.nodes[1].shape == .diamond)
+        #expect(chart?.edges.count == 4)
+        #expect(chart?.edges[1].label == "yes")
+        #expect(chart?.edges[2].label == "no")
+        #expect(chart?.edges[3].dashed == true)
+        #expect(chart?.layers == [["A"], ["B"], ["C"], ["D"]])
+        #expect(Flowchart("sequenceDiagram\n A->>B: hi") == nil)
+        #expect(Flowchart("flowchart LR\n a-->b")?.horizontal == true)
+    }
 }
