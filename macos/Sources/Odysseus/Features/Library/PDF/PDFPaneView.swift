@@ -351,3 +351,32 @@ struct PDFKitView: NSViewRepresentable {
         if v.document !== document { v.document = document }
     }
 }
+
+/// A read-only PDF: the filled render (`render-pdf`, needs PyMuPDF), else the
+/// uploaded original, else the doc's extracted text.
+struct LibPDFPreview: View {
+    let client: OdysseusClient
+    let docID: String
+    let content: String
+    @State private var phase: LoadState<PDFDocument?> = .loading
+
+    var body: some View {
+        Group {
+            switch phase {
+            case .loading: ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            case let .loaded(doc?): PDFKitView(document: doc)
+            default:
+                ScrollView {
+                    MarkdownView(LibraryCard.stripMarkers(content)).padding(10)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            }
+        }
+        .task(id: docID) {
+            if let d = try? await client.renderFilledPDF(docID: docID), let doc = PDFDocument(data: d) { phase = .loaded(doc); return }
+            if let up = PDFMarkup.sourceUploadID(content), let d = try? await client.uploadedFile(id: up),
+               let doc = PDFDocument(data: d) { phase = .loaded(doc); return }
+            phase = .loaded(nil)
+        }
+    }
+}

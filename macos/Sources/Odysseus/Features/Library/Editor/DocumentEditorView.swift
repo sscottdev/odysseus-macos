@@ -302,7 +302,7 @@ struct DocumentEditorView: View {
                 Text(out.text).font(.ody(11)).foregroundStyle(out.error ? p.accent : p.fg)
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 180)
+            .frame(maxHeight: 180).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(p.codeBg)
@@ -319,7 +319,7 @@ struct DocumentEditorView: View {
             }
             .buttonStyle(.plain).foregroundStyle(p.fg.opacity(0.75))
             .disabled(e.view != .write || e.review != nil).help("Undo (⌘Z)")
-            Text(e.counts).font(.ody(10)).foregroundStyle(p.muted)
+            Text(e.counts).font(.ody(10)).foregroundStyle(p.muted).lineLimit(1)
             Spacer()
             Button { signatures = true } label: { Label("Signatures", systemImage: "signature").font(.ody(11)) }
                 .buttonStyle(.plain).foregroundStyle(p.fg.opacity(0.75)).help("Manage saved signatures")

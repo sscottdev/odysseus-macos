@@ -74,6 +74,7 @@ final class DocEditorModel {
 
     var statusText: String {
         if let error { return error }
+        if review != nil { return "Reviewing changes" }
         if saving { return "Saving…" }
         if dirty { return "Edited" }
         return savedAt.map { "Saved \(LibraryDocument.relativeTime($0))" } ?? ""

@@ -51,7 +51,7 @@ struct DocReviewView: View {
         let c = CodePalette(p, light: theme.isLight)
         let tint: Color = switch e.kind {
         case .equal: .clear
-        case .insert: c.string.opacity(0.16)
+        case .insert: c.builtin.opacity(0.16)
         case .delete: p.accent.opacity(0.14)
         }
         let decided = e.chunk.flatMap { r.decisions[$0] }
@@ -70,7 +70,7 @@ struct DocReviewView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.chunkStart, let chunk = e.chunk, decided == nil {
                 HStack(spacing: 4) {
-                    chunkButton("checkmark", "Accept change", c.string) { editor.resolve(chunk, accept: true) }
+                    chunkButton("checkmark", "Accept change", c.builtin) { editor.resolve(chunk, accept: true) }
                     chunkButton("xmark", "Reject change", p.accent) { editor.resolve(chunk, accept: false) }
                 }
                 .padding(.trailing, 10)

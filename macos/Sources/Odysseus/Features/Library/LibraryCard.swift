@@ -123,7 +123,12 @@ struct LibraryCard: View {
         let p = theme.palette
         let content = store.expandedContent[doc.id]
         Group {
-            if let content {
+            if let content, LibraryDocument.isPDFBacked(content) {
+                // documentLibrary.js libraryExpandCard: PDFs show the rendered PDF.
+                LibPDFPreview(client: store.client, docID: doc.id, content: content)
+                    .clipShape(.rect(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+            } else if let content {
                 ScrollView {
                     Group {
                         if doc.displayLanguage == "markdown" || doc.displayLanguage == "pdf" {
