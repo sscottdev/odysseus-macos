@@ -14,9 +14,20 @@ import Testing
         #expect(Shortcuts.glyphs("ctrl+alt+c") == "⌘⌥C")
     }
 
-    @Test func nativeOverridesWin() {
-        #expect(Shortcuts.shared.combo("new_session") == "ctrl+n")
-        #expect(Shortcuts.shared.combo("search") == "ctrl+k")
+    @Test func macDefaultsUntilRebound() {
+        let d = ShortcutsPane.defaults
+        #expect(Shortcuts.combo("new_session", keybinds: d) == "ctrl+n")
+        #expect(Shortcuts.combo("cancel", keybinds: d) == "ctrl+.")
+        #expect(Shortcuts.combo("search", keybinds: d) == "ctrl+k")
+        var kb = d
+        kb["new_session"] = "ctrl+shift+m"
+        kb["settings"] = "ctrl+alt+s"
+        kb["cancel"] = "ctrl+shift+x"
+        #expect(Shortcuts.combo("new_session", keybinds: kb) == "ctrl+shift+m")
+        #expect(Shortcuts.combo("settings", keybinds: kb) == "ctrl+alt+s")
+        #expect(Shortcuts.combo("cancel", keybinds: kb) == "ctrl+shift+x")
+        // focus_input keeps ⌘/; the help sheet moved to ⌘? so they no longer collide.
+        #expect(Shortcuts.combo("focus_input", keybinds: d) == "ctrl+/")
     }
 
     @Test func censorMatchesWebPatterns() {

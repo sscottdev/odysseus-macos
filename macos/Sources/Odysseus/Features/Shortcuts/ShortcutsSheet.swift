@@ -7,11 +7,9 @@ struct ShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     private var keys = Shortcuts.shared
 
-    /// Chat-composer actions the web binds that the native chat handles itself.
-    static let unbound: Set<String> = ["focus_input", "tts"]
     static let extras: [(String, String, String)] = [
         ("Quick chat (anywhere)", "bolt.horizontal", "alt+space"),
-        ("Keyboard shortcuts", "keyboard", "ctrl+/"),
+        ("Keyboard shortcuts", "keyboard", "ctrl+shift+/"),
     ]
 
     var body: some View {
@@ -45,7 +43,7 @@ struct ShortcutsSheet: View {
             SectionHeader(name)
             ForEach(actions, id: \.self) { a in
                 let (label, symbol) = ShortcutsPane.labels[a] ?? (a, "keyboard")
-                row(label, symbol, Self.unbound.contains(a) ? "" : keys.combo(a))
+                row(label, symbol, keys.combo(a))
             }
         }
     }

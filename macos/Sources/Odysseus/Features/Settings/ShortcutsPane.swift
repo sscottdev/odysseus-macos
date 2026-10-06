@@ -176,6 +176,7 @@ struct ShortcutsPane: View {
         let kb = keybinds
         Task {
             let err = await store.save(["keybinds": .object(kb.mapValues(JSONValue.string))])
+            if err == nil { Shortcuts.shared.apply(kb) }
             status = err.map { .error($0) } ?? .ok(message)
         }
     }
