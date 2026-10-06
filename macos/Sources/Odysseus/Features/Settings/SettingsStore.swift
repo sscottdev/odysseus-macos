@@ -99,7 +99,10 @@ final class SettingsStore {
     let model: AppModel
     var client: OdysseusClient { model.client }
 
-    var tab: SettingsTab = .services
+    /// The open tab survives leaving Settings (the web keeps its modal, so reopening shows the last tab).
+    var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "odysseus-settings-tab") ?? "") ?? .services {
+        didSet { UserDefaults.standard.set(tab.rawValue, forKey: "odysseus-settings-tab") }
+    }
     private(set) var status: AuthStatus?
     private(set) var settings: AppSettings = [:]
     private(set) var endpoints: [EndpointConfig] = []
@@ -151,9 +154,11 @@ final class SettingsStore {
 
     func endpoint(_ id: String) -> EndpointConfig? { endpoints.first { $0.id == id } }
 
-    /// After any endpoint change. ponytail: AppModel's endpoint list is private(set) with no
-    /// refresh, so the chat picker sees new endpoints after relaunch; promote a refresh to fix.
-    func endpointsChanged() async { await refreshEndpoints() }
+    /// After any endpoint change: this list and the chat picker's.
+    func endpointsChanged() async {
+        await refreshEndpoints()
+        if let eps = try? await client.models() { model.endpoints = eps }
+    }
 }
 
 /// "a, b , c" → ["a","b","c"]

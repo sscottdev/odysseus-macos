@@ -96,6 +96,8 @@ private struct DefaultChatCard: View {
     private func save() {
         Task {
             let err = await store.save(["default_endpoint_id": .string(endpoint), "default_model": .string(model)])
+            // The next new chat uses it; an open chat keeps its own model.
+            if err == nil, store.model.selectedSessionID == nil { await store.model.applyDefaultChatModel() }
             await reportSave(err, into: $status)
         }
     }
