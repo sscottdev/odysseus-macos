@@ -626,6 +626,7 @@ private struct LibCSVTable: View {
             }
             .padding(14)
         }
+        .defaultScrollAnchor(.topLeading)
     }
 }
 
