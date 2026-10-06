@@ -12,6 +12,8 @@ struct NoteEditor: View {
     @State private var pickingDate = false
     @State private var customDate = NoteSchedule.tomorrow()
     @State private var uploading = false
+    @State private var sketch = NoteSketch()
+    @State private var saving = false
 
     enum Field: Hashable { case title, content, item(String) }
 
@@ -25,7 +27,9 @@ struct NoteEditor: View {
                     .onSubmit { focus = draft.type == "note" ? .content : draft.items.first.map { .item(itemID($0)) } }
                 reminderMenu
             }
-            if !draft.imageURL.isEmpty {
+            if draft.type == "draw" {
+                NoteDrawingBoard(sketch: sketch)
+            } else if !draft.imageURL.isEmpty {
                 NoteImage(client: store.client, path: draft.imageURL)
                     .frame(maxWidth: .infinity, maxHeight: 220)
                     .overlay(alignment: .topTrailing) {
@@ -33,6 +37,37 @@ struct NoteEditor: View {
                             .background(p.panel.opacity(0.8), in: .circle).padding(4)
                     }
             }
+            if draft.type != "draw" { bodyFields }
+            reminderChip
+            metaRow
+        }
+        .padding(16)
+        .frame(width: draft.type == "draw" ? 640 : 560)
+        .noteSurface(draft.color, client: store.client, palette: p, radius: 10)
+        .shadow(color: .black.opacity(0.3), radius: 24, y: 8)
+        .onAppear {
+            focus = draft.noteID == nil ? .title : nil
+            // Restore unsaved edits from the last session (notes.js `_applyDraftToNote`).
+            if let saved = NoteDraftSnapshot.load(draft.id), saved != NoteDraftSnapshot(draft) {
+                saved.apply(to: &draft)
+                store.flash("Restored unsaved note")
+            }
+        }
+        // Autosave the working copy, debounced (notes.js `_wireDraftAutosave`, 600 ms).
+        .task(id: NoteDraftSnapshot(draft)) {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, store.draft?.id == draft.id else { return }
+            NoteDraftSnapshot.save(draft)
+            store.liveDraft = draft
+        }
+        .task(id: draft.type) {
+            guard draft.type == "draw", sketch.background == nil, !draft.imageURL.isEmpty else { return }
+            sketch.background = await NoteImage.load(store.client, draft.imageURL)
+        }
+        .popover(isPresented: $pickingDate) { datePopover }
+    }
+
+    private var bodyFields: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if draft.type != "todo" {
@@ -48,6 +83,10 @@ struct NoteEditor: View {
             }
             .frame(minHeight: 90, maxHeight: 420)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var reminderChip: some View {
+        let p = theme.palette
             if let d = NoteSchedule.parse(draft.dueDate), NoteSchedule.hasTime(draft.dueDate) {
                 HStack(spacing: 4) {
                     let rep = NoteSchedule.label(draft.repeatRule, original: d)
@@ -62,17 +101,25 @@ struct NoteEditor: View {
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(p.accent.opacity(0.12), in: .capsule)
             }
-            metaRow
-        }
-        .padding(16)
-        .frame(width: 560)
-        .noteSurface(draft.color, client: store.client, palette: p, radius: 10)
-        .shadow(color: .black.opacity(0.3), radius: 24, y: 8)
-        .onAppear { focus = draft.noteID == nil ? .title : nil }
-        .popover(isPresented: $pickingDate) { datePopover }
     }
 
     private func itemID(_ item: NoteItem) -> String { item.key }
+
+    /// A drawing uploads its PNG first, then saves with that `image_url`
+    /// (notes.js save handler, `_uploadCanvasAsPng`).
+    private func save() {
+        guard draft.type == "draw" else { store.save(draft); return }
+        guard !sketch.isEmpty else { store.flash("Nothing drawn yet", symbol: "scribble"); return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                var d = draft
+                d.imageURL = try await sketch.upload(store.client)
+                store.save(d)
+            } catch { store.flash("Failed to save drawing: \(AppModel.describe(error))", symbol: "exclamationmark.triangle") }
+        }
+    }
 
     // MARK: Checklist editor (notes.js _buildChecklistHtml/_wireRow)
 
@@ -220,7 +267,7 @@ struct NoteEditor: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 NoteTypeToggle(type: Binding(get: { draft.type }, set: { draft.switchType($0) }),
-                               options: [("note", "Note", "text.alignleft"), ("todo", "Todo", "checklist")]
+                               options: [("note", "Note", "text.alignleft"), ("todo", "Todo", "checklist"), ("draw", "Draw", "scribble")]
                                    + (draft.original?.noteType == "goal" ? [("goal", "Goal", "sparkle")] : []))
                 OdyIconButton(symbol: uploading ? "hourglass" : "photo", label: "Attach photo") {
                     Task {
@@ -238,16 +285,17 @@ struct NoteEditor: View {
             HStack(spacing: 8) {
                 if draft.noteID != nil {
                     OdyButton("Archive") {
-                        store.draft = nil
+                        store.closeEditor()
                         if let n = draft.original { store.archive(n) }
                     }
                     OdyButton("Delete") { store.deleteFromEditor(draft) }
                 }
                 Spacer()
-                OdyButton("Cancel") { store.draft = nil }
+                OdyButton("Cancel") { store.closeEditor() }
                     .keyboardShortcut(.cancelAction)
-                OdyButton(draft.noteID == nil ? "Save" : "Update", prominent: true) { store.save(draft) }
+                OdyButton(saving ? "Saving…" : draft.noteID == nil ? "Save" : "Update", prominent: true) { save() }
                     .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(saving)
             }
         }
     }

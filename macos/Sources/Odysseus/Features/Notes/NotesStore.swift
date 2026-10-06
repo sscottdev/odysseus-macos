@@ -92,6 +92,8 @@ final class NotesStore {
     var selecting = false
     var selected: Set<String> = []
     var draft: NoteDraft?
+    /// The editor's latest working copy (autosaved), so leaving Notes can commit it.
+    @ObservationIgnored var liveDraft: NoteDraft?
     var toast: Toast?
     var confirm: Confirm?
     /// Cards whose reminder fired while open; the glow clears on interaction.
@@ -319,8 +321,24 @@ final class NotesStore {
         draft = NoteDraft(n)
     }
 
+    /// Cancel: drop the editor and its autosaved draft.
+    func closeEditor() {
+        if let d = draft { NoteDraftSnapshot.clear(d.id) }
+        draft = nil
+        liveDraft = nil
+    }
+
+    /// Leaving Notes with the editor open saves it, or discards it when empty
+    /// (notes.js `_commitOpenInPlaceEditor`).
+    func commitOpenEditor() {
+        guard let d = liveDraft ?? draft, draft != nil else { return }
+        if NoteDraftSnapshot(d).isEmpty, d.imageURL.isEmpty { closeEditor() } else { save(d) }
+    }
+
     func save(_ d: NoteDraft) {
         draft = nil
+        liveDraft = nil
+        NoteDraftSnapshot.clear(d.id)
         var tags = d.tags.split(whereSeparator: \.isWhitespace).map { String($0.drop { $0 == "#" }) }.filter { !$0.isEmpty }
         tags = tags.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         if !d.dueDate.isEmpty, !tags.contains("reminder") { tags.append("reminder") }
@@ -332,8 +350,8 @@ final class NotesStore {
         var patch = NotePatch(title: title, noteType: d.type, color: d.color, label: tags.joined(separator: " "),
                               dueDate: d.dueDate, repeatRule: d.dueDate.isEmpty ? "none" : d.repeatRule,
                               imageUrl: d.imageURL, sortOrder: minUnpinned - 1)
-        if d.type != "todo" { patch.content = d.content }
-        if d.type != "note" { patch.items = items }
+        if d.type == "note" || d.type == "goal" { patch.content = d.content }
+        if d.type == "todo" || d.type == "goal" { patch.items = items }
         if let id = d.noteID, d.original?.dueDate != d.dueDate { NoteReminders.unfire(id) }
         Task {
             do {

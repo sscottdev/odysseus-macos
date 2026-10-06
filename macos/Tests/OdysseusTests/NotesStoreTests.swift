@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OdysseusKit
 import Testing
@@ -96,4 +97,36 @@ func liveBackendFlow() async throws {
     try await Task.sleep(for: .milliseconds(500))
     #expect(try await client.notes(archived: true).contains { $0.id == created.id })
     try await client.deleteNote(id: created.id)
+}
+
+@MainActor @Test func draftAutosaveRoundTripsAndSkipsEmpty() throws {
+    let defaults = try #require(UserDefaults(suiteName: "notes-draft-test-\(UUID().uuidString)"))
+    var d = NoteDraft(type: "note")
+    NoteDraftSnapshot.save(d, defaults: defaults)
+    #expect(NoteDraftSnapshot.load(d.id, defaults: defaults) == nil)  // empty drafts aren't kept
+    d.title = "Groceries"
+    d.content = "milk"
+    NoteDraftSnapshot.save(d, defaults: defaults)
+    var restored = NoteDraft(type: "todo")
+    try #require(NoteDraftSnapshot.load("__new__", defaults: defaults)).apply(to: &restored)
+    #expect(restored.title == "Groceries" && restored.content == "milk" && restored.type == "note")
+    NoteDraftSnapshot.clear(d.id, defaults: defaults)
+    #expect(NoteDraftSnapshot.load(d.id, defaults: defaults) == nil)
+}
+
+@MainActor @Test func sketchRendersA2xPNG() throws {
+    let s = NoteSketch()
+    #expect(s.isEmpty)
+    s.begin(at: CGPoint(x: 10, y: 10)); s.extend(to: CGPoint(x: 100, y: 80))
+    s.tool = .circle
+    s.begin(at: CGPoint(x: 300, y: 160)); s.extend(to: CGPoint(x: 330, y: 160)); s.extend(to: CGPoint(x: 340, y: 160))
+    #expect(s.marks.count == 2 && s.marks[1].points.count == 2)
+    s.tool = .text
+    s.begin(at: CGPoint(x: 20, y: 200)); s.draftText = "hi"; s.commitText()
+    #expect(s.marks.last?.text == "hi" && s.typing == nil)
+    let png = try #require(s.pngData())
+    let rep = try #require(NSBitmapImageRep(data: png))
+    #expect(rep.pixelsWide == 1200 && rep.pixelsHigh == 640)
+    s.undo()
+    #expect(s.marks.count == 2)
 }
