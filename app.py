@@ -788,6 +788,8 @@ app.include_router(setup_signature_routes())
 # Gallery (image library)
 from routes.gallery.gallery_routes import setup_gallery_routes
 app.include_router(setup_gallery_routes())
+from routes.image_generate_routes import router as image_generate_router
+app.include_router(image_generate_router)
 
 # Persisted image-editor drafts (server-backed projects)
 from routes.editor_draft_routes import setup_editor_draft_routes
