@@ -8,6 +8,7 @@ import SwiftUI
 struct CookbookServeView: View {
     @Environment(ThemeStore.self) private var theme
     let model: AppModel
+    @Binding var handoff: CookbookHandoff.Envelope?
     @State private var serve: CookbookServeModel?
 
     var body: some View {
@@ -19,8 +20,16 @@ struct CookbookServeView: View {
                 let s = CookbookServeModel(client: model.client)
                 serve = s
                 await s.load()
+                consumeHandoff()
             }
         }
+        .onChange(of: handoff?.id) { consumeHandoff() }
+    }
+
+    private func consumeHandoff() {
+        guard let serve, let env = handoff, env.request.opensServe else { return }
+        handoff = nil
+        Task { await serve.handle(env.request) }
     }
 }
 

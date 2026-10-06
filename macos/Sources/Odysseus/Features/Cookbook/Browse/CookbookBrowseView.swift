@@ -208,7 +208,7 @@ private struct TrendingCard: View {
         let p = theme.palette
         let parts = m.repoId.split(separator: "/", maxSplits: 1).map(String.init)
         Button {
-            CookbookHandoff.download(repo: m.repoId, serverKey: store.serverKey)
+            CookbookHandoff.post(.fill(repo: m.repoId))
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {

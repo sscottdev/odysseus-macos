@@ -71,6 +71,8 @@ public enum CookbookDownloads {
                                          modelDirs: [], env: "", envPath: "")
         public var id: String { host }
         public var label: String { host.isEmpty ? "Local" : (name.isEmpty ? host : name) }
+        /// Same selection key as `CookbookServer.key` (web `_serverKey`).
+        public var key: String { CookbookServer(name: name, host: host, port: port, envPath: envPath, platform: platform).key }
     }
 
     /// A GGUF quant offered by the picker (web: _scanGgufRepo).
@@ -85,6 +87,7 @@ public enum CookbookDownloads {
         public var repo: String
         public var include: String?
         public var isOllama: Bool
+        public init(repo: String, include: String?, isOllama: Bool) { self.repo = repo; self.include = include; self.isOllama = isOllama }
     }
 
     public enum Parsed: Sendable, Equatable {

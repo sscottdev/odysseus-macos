@@ -245,42 +245,57 @@ final class RunningTasksModel {
         guard t.isShellSafe else { return }
         busy[t.sessionId] = "restarting…"
         defer { busy[t.sessionId] = nil }
-        _ = await shell(RunningTmux.gracefulKill(t))
         do {
-            let sid: String
-            var payload = t.payload
-            if t.type == "serve" {
-                guard !t.command.isEmpty else { say("No launch command saved for \(t.name)."); return }
-                var body: [String: JSONValue] = ["repo_id": .string(t.repoID), "cmd": .string(t.command)]
-                if !t.remoteHost.isEmpty { body["remote_host"] = .string(t.remoteHost) }
-                if !t.sshPort.isEmpty { body["ssh_port"] = .string(t.sshPort) }
-                if let env = RunningTmux.envPrefix(t) { body["env_prefix"] = .string(env) }
-                if let gpus = t.payload["_gpus"]?.stringValue, !gpus.isEmpty { body["gpus"] = .string(gpus) }
-                if !t.platform.isEmpty { body["platform"] = .string(t.platform) }
-                sid = try await client.runningServe(body)
-            } else {
-                payload["disable_hf_transfer"] = .bool(true)
-                guard payload["repo_id"] != nil else { say("No download info on \(t.name)."); return }
-                sid = try await client.runningDownload(payload)
+            if t.type != "serve" {
                 say("Retrying download — HuggingFace reuses cached partial files, so progress may briefly look reset.")
             }
-            var fresh: [String: JSONValue] = [
-                "id": .string(sid), "sessionId": .string(sid), "name": .string(t.name), "type": .string(t.type),
-                "status": .string("running"), "progress": .string(""), "output": .string(""),
-                "ts": .number((Date().timeIntervalSince1970 * 1000).rounded()), "payload": .object(payload),
-            ]
-            if !t.remoteHost.isEmpty { fresh["remoteHost"] = .string(t.remoteHost) }
-            if !t.remoteServerKey.isEmpty { fresh["remoteServerKey"] = .string(t.remoteServerKey) }
-            if !t.remoteServerName.isEmpty { fresh["remoteServerName"] = .string(t.remoteServerName) }
-            if !t.sshPort.isEmpty { fresh["sshPort"] = .string(t.sshPort) }
-            if !t.platform.isEmpty { fresh["platform"] = .string(t.platform) }
-            try await client.runningUpdateTasks(remove: [t.sessionId], add: [.object(fresh)])
+            let sid = try await Self.relaunch(t, client: client)
             expanded.remove(t.sessionId)
             expanded.insert(sid)
             await refresh()
         } catch {
             say("Restart failed: \(AppModel.describe(error))")
         }
+    }
+
+    struct RelaunchError: LocalizedError { let errorDescription: String? }
+
+    /// Kills the task's tmux session and starts it again in place of the old card, with
+    /// `command` replacing a serve's launch command (web `_retryTask` / `_serveAutoRetry*`).
+    /// Returns the new session id.
+    static func relaunch(_ t: RunningCookbookTask, command: String? = nil, client: OdysseusClient) async throws -> String {
+        guard t.isShellSafe else { throw RelaunchError(errorDescription: "Unsafe task values; not relaunching.") }
+        _ = try? await client.runningShell(RunningTmux.gracefulKill(t))
+        let sid: String
+        var payload = t.payload
+        if t.type == "serve" {
+            let cmd = command ?? t.command
+            guard !cmd.isEmpty else { throw RelaunchError(errorDescription: "No launch command saved for \(t.name).") }
+            payload["_cmd"] = .string(cmd)
+            var body: [String: JSONValue] = ["repo_id": .string(t.repoID), "cmd": .string(cmd)]
+            if !t.remoteHost.isEmpty { body["remote_host"] = .string(t.remoteHost) }
+            if !t.sshPort.isEmpty { body["ssh_port"] = .string(t.sshPort) }
+            if let env = RunningTmux.envPrefix(t) { body["env_prefix"] = .string(env) }
+            if let gpus = t.payload["_gpus"]?.stringValue, !gpus.isEmpty { body["gpus"] = .string(gpus) }
+            if !t.platform.isEmpty { body["platform"] = .string(t.platform) }
+            sid = try await client.runningServe(body)
+        } else {
+            payload["disable_hf_transfer"] = .bool(true)
+            guard payload["repo_id"] != nil else { throw RelaunchError(errorDescription: "No download info on \(t.name).") }
+            sid = try await client.runningDownload(payload)
+        }
+        var fresh: [String: JSONValue] = [
+            "id": .string(sid), "sessionId": .string(sid), "name": .string(t.name), "type": .string(t.type),
+            "status": .string("running"), "progress": .string(""), "output": .string(""),
+            "ts": .number((Date().timeIntervalSince1970 * 1000).rounded()), "payload": .object(payload),
+        ]
+        if !t.remoteHost.isEmpty { fresh["remoteHost"] = .string(t.remoteHost) }
+        if !t.remoteServerKey.isEmpty { fresh["remoteServerKey"] = .string(t.remoteServerKey) }
+        if !t.remoteServerName.isEmpty { fresh["remoteServerName"] = .string(t.remoteServerName) }
+        if !t.sshPort.isEmpty { fresh["sshPort"] = .string(t.sshPort) }
+        if !t.platform.isEmpty { fresh["platform"] = .string(t.platform) }
+        try await client.runningUpdateTasks(remove: [t.sessionId], add: [.object(fresh)])
+        return sid
     }
 
     func registerEndpoint(_ t: RunningCookbookTask) async {

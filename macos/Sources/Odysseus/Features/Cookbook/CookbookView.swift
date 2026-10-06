@@ -7,6 +7,8 @@ struct CookbookView: View {
     let model: AppModel
     @Environment(ThemeStore.self) private var theme
     @AppStorage("cookbook.tab") private var tab = Tab.download
+    @State private var handoff: CookbookHandoff.Envelope?
+    @State private var depFocus: (package: String, host: String)?
 
     enum Tab: String, CaseIterable {
         case launch, download, dependencies, active
@@ -31,16 +33,17 @@ struct CookbookView: View {
                 switch tab {
                 case .launch:
                     VSplitView {
-                        CookbookServeView(model: model).frame(minHeight: 200)
+                        CookbookServeView(model: model, handoff: $handoff).frame(minHeight: 200)
                         CookbookScheduleView(model: model).frame(minHeight: 120)
                     }
                 case .download:
                     VStack(spacing: 0) {
-                        CookbookDownloadsView(model: model).fixedSize(horizontal: false, vertical: true)
+                        CookbookDownloadsView(model: model, handoff: $handoff).fixedSize(horizontal: false, vertical: true)
                         CookbookBrowseView(model: model)
                     }
                 case .dependencies:
-                    CookbookDepsView(model: model)
+                    CookbookDepsView(model: model, focus: depFocus?.package, focusHost: depFocus?.host)
+                        .id(depFocus.map { $0.package + "|" + $0.host } ?? "")
                 case .active:
                     VSplitView {
                         CookbookRunningView(model: model).frame(minHeight: 200)
@@ -50,8 +53,16 @@ struct CookbookView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onReceive(NotificationCenter.default.publisher(for: CookbookHandoff.downloadRequest)) { _ in tab = .download }
-        .onReceive(NotificationCenter.default.publisher(for: CookbookHandoff.serveRequest)) { _ in tab = .launch }
+        .onReceive(NotificationCenter.default.publisher(for: CookbookHandoff.notification)) { note in
+            guard let env = note.object as? CookbookHandoff.Envelope else { return }
+            if case let .dependencies(pkg, _, host) = env.request {
+                depFocus = (pkg, host)
+                tab = .dependencies
+                return
+            }
+            handoff = env
+            tab = env.request.opensServe ? .launch : .download
+        }
     }
 }
 

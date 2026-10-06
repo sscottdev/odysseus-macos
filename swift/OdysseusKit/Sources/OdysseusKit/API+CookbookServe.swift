@@ -135,10 +135,30 @@ public struct ServeHardware: Decodable, Sendable {
 }
 
 /// GET /api/cookbook/gpus.
-public struct ServeGPUProbe: Decodable, Sendable {
-    public struct GPU: Decodable, Sendable { public var index: Int?; public var name: String?; public var freeMb: Double? }
+/// `GET /api/cookbook/gpus` (cookbook_routes.py `cookbook_gpus`).
+public struct ServeGPUProbe: Decodable, Sendable, Equatable {
+    public struct Process: Decodable, Sendable, Equatable, Identifiable {
+        public var pid: Int?
+        public var name: String?
+        public var usedMb: Double?
+        public var id: Int { pid ?? 0 }
+    }
+    public struct GPU: Decodable, Sendable, Equatable {
+        public var index: Int?
+        public var name: String?
+        public var freeMb: Double?
+        public var totalMb: Double?
+        public var usedMb: Double?
+        public var utilPct: Double?
+        public var busy: Bool?
+        public var processes: [Process]?
+        public var gttUsedMb: Double?
+        public var unifiedMemory: Bool?
+    }
     public var ok: Bool?
     public var gpus: [GPU]?
+    public var backend: String?
+    public var source: String?
     public var error: String?
 }
 

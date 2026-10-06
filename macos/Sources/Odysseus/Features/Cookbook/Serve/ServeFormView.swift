@@ -14,6 +14,10 @@ struct ServeForm: View {
     @State private var showCommand = false
     @State private var launching = false
     @State private var gate: CookbookServeModel.Gate?
+    /// Gates the user already confirmed for this launch attempt.
+    @State private var confirmed = CookbookServeModel.Overrides()
+    @State private var replaceTask: ServeTask?
+    @State private var autoLaunch = false
 
     /// Every checkbox field, so saved state can turn flags off as well as on.
     static let allFlags = [
@@ -26,7 +30,24 @@ struct ServeForm: View {
     init(model: CookbookServeModel, cached: CachedModel) {
         self.model = model
         self.cached = cached
-        _f = State(initialValue: model.fields(for: cached))
+        var initial = model.fields(for: cached)
+        var manual: String?
+        if let seed = model.seed, seed.repo == cached.repoId {
+            if let b = seed.overrides["backend"] ?? seed.fields?["backend"], !b.isEmpty, b != initial["backend"],
+               ServeCommand.backendChoices(for: model.target).contains(b) {
+                initial = model.defaults(for: cached, backend: b)
+            }
+            if let saved = seed.fields {
+                for (k, v) in saved.text where !k.hasPrefix("_") { initial[k] = v }
+                for k in Self.allFlags { initial.set(k, saved.on(k)) }
+            }
+            for (k, v) in seed.overrides { initial[k] = v }
+            manual = seed.command
+            _replaceTask = State(initialValue: seed.replace)
+            _autoLaunch = State(initialValue: seed.launch)
+        }
+        _f = State(initialValue: initial)
+        _manualCommand = State(initialValue: manual)
     }
 
     private var backend: String { f["backend"] }
@@ -38,6 +59,14 @@ struct ServeForm: View {
     var body: some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 12) {
+            if let replaceTask {
+                HStack(spacing: 8) {
+                    Text("Editing \(replaceTask.name) — Launch stops it and starts this configuration.")
+                        .font(.ody(11)).foregroundStyle(p.accent)
+                    Spacer()
+                    OdyButton("Launch as new") { self.replaceTask = nil }
+                }
+            }
             if cached.status != "ready" || cached.hasIncomplete == true {
                 warning("This model's download isn't complete yet (\(cached.size ?? "partial")). The serve will start but is likely to crash on a missing shard.")
             }
@@ -93,13 +122,19 @@ struct ServeForm: View {
                 OdyButton("Cancel") { withAnimation(Motion.fast) { model.expanded = nil } }
                 Spacer()
                 if launching { ProgressView().controlSize(.small) }
-                OdyButton(launching ? "Launching…" : "Launch", prominent: true) { Task { await launch() } }
-                    .disabled(launching)
+                OdyButton(launching ? "Launching…" : (replaceTask == nil ? "Launch" : "Relaunch"), prominent: true) {
+                    Task { await launch() }
+                }
+                .disabled(launching)
             }
         }
         .padding(14)
         .background(p.bg.opacity(0.6), in: .rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border.opacity(0.6)))
+        .task {
+            if model.seed?.repo == cached.repoId { model.seed = nil }
+            if autoLaunch { autoLaunch = false; await launch { $0.checkBackend = true } }
+        }
         .onChange(of: model.target) { _, t in
             let choices = ServeCommand.backendChoices(for: t)
             if !choices.contains(backend) { f["backend"] = choices[0] }
@@ -107,13 +142,15 @@ struct ServeForm: View {
         .confirmationDialog(gateTitle, isPresented: Binding(get: { gate != nil }, set: { if !$0 { gate = nil } }), titleVisibility: .visible) {
             switch gate {
             case .portClash:
-                Button("Stop & launch") { Task { await launch(.init(stopClashing: true)) } }
-                Button("Launch on next free port") { Task { await launch(.init(nextPort: true)) } }
+                Button("Stop & launch") { Task { await launch { $0.stopClashing = true } } }
+                Button("Launch on next free port") { Task { await launch { $0.nextPort = true } } }
             case .noGPU:
-                Button("Launch anyway", role: .destructive) { Task { await launch(.init(ignoreNoGPU: true)) } }
+                Button("Launch anyway", role: .destructive) { Task { await launch { $0.ignoreNoGPU = true } } }
+            case .busyGPU:
+                Button("Launch anyway", role: .destructive) { Task { await launch { $0.ignoreBusyGPU = true } } }
             case nil: EmptyView()
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { confirmed = .init() }
         } message: {
             Text(gateMessage)
         }
@@ -297,16 +334,20 @@ struct ServeForm: View {
 
     // MARK: Launch
 
-    private func launch(_ overrides: CookbookServeModel.Overrides = .init()) async {
+    private func launch(_ confirm: (inout CookbookServeModel.Overrides) -> Void = { _ in }) async {
         launching = true
         defer { launching = false }
-        gate = await model.launch(cached, fields: f, command: command, overrides: overrides)
+        confirm(&confirmed)
+        confirmed.replace = replaceTask
+        gate = await model.launch(cached, fields: f, command: command, overrides: confirmed)
+        if gate == nil { confirmed = .init() }
     }
 
     private var gateTitle: String {
         switch gate {
         case let .portClash(port, _): port.isEmpty ? "Server already running" : "Port \(port) in use"
         case .noGPU: "No GPU detected"
+        case .busyGPU: "GPU already in use"
         case nil: ""
         }
     }
@@ -318,6 +359,8 @@ struct ServeForm: View {
             return "\(names.count) model\(names.count == 1 ? "" : "s") already serving on \(where_) (\(names.joined(separator: ", ")))\(port.isEmpty ? "" : " on port \(port)"). Stop it first, or launch on the next free port?"
         case let .noGPU(engine):
             return "No GPU detected on \(where_). \(engine) needs a visible CUDA/ROCm accelerator to start — launching now will most likely crash early."
+        case let .busyGPU(issues):
+            return "GPU preflight found existing load on \(where_): \(issues.joined(separator: "; ")). Launch \(cached.shortName) anyway?"
         case nil: return ""
         }
     }

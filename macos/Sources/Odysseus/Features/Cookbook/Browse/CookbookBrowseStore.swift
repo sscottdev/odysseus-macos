@@ -63,6 +63,8 @@ final class CookbookBrowseStore {
     private(set) var rows: [FitModel] = []
     private(set) var visible: [FitModel] = []
     private(set) var cachedIDs: Set<String> = []
+    /// The cached-model scan for this server has answered (web `_cachedModelIds` non-null).
+    private(set) var cachedKnown = false
     private var cachedShortNames: Set<String> = []
     private(set) var liveGPUs: [CookbookGPUs.GPU] = []
     var selectedID: String?
@@ -187,6 +189,7 @@ final class CookbookBrowseStore {
         let (i, g) = await (ids, gpus)
         guard key == serverKey else { return }
         if let i {
+            cachedKnown = true
             cachedIDs = i
             cachedShortNames = Set(i.compactMap { $0.split(separator: "/").last.map(String.init) })
         } else { cachedFor = nil }
@@ -318,6 +321,7 @@ final class CookbookBrowseStore {
         system = nil
         selectedID = nil
         cachedIDs = []
+        cachedKnown = false
         cachedShortNames = []
         liveGPUs = []
         cachedFor = nil

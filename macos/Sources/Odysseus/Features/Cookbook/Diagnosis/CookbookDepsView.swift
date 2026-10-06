@@ -10,6 +10,8 @@ struct CookbookDepsView: View {
     let model: AppModel
     /// Package to scroll to and highlight (diagnosis "Open Dependencies").
     var focus: String? = nil
+    /// Server to select first (quick-run hand-off); "" = local.
+    var focusHost: String? = nil
 
     @Environment(ThemeStore.self) private var theme
     @State private var packages: LoadState<[DepPackage]> = .loading
@@ -57,6 +59,7 @@ struct CookbookDepsView: View {
         }
         .task {
             servers = (try? await model.client.diagnosisServers()) ?? []
+            if let focusHost, focusHost.isEmpty || servers.contains(where: { $0.host == focusHost }) { serverHost = focusHost }
         }
         .task(id: serverHost) {
             await load()
@@ -77,6 +80,7 @@ struct CookbookDepsView: View {
                   return name == wanted || pip.contains(wanted) || wanted.contains(name)
               }) else { return }
         flash = hit.name
+        if focusHost != nil { openRecipes.insert(hit.name) }
         Task {
             try? await Task.sleep(for: .milliseconds(150))
             withAnimation(Motion.fast) { proxy.scrollTo(hit.name, anchor: .center) }

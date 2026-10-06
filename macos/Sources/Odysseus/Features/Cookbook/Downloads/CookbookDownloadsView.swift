@@ -7,6 +7,7 @@ import SwiftUI
 /// cached-model list with delete and disk usage (cookbookServe.js).
 struct CookbookDownloadsView: View {
     let model: AppModel
+    @Binding var handoff: CookbookHandoff.Envelope?
     @Environment(ThemeStore.self) private var theme
     @State private var dl = DownloadsModel()
 
@@ -20,6 +21,12 @@ struct CookbookDownloadsView: View {
             .padding(20)
         }
         .background(theme.palette.bg)
+        .task(id: handoff?.id) {
+            guard let env = handoff, !env.request.opensServe else { return }
+            dl.client = model.client
+            handoff = nil  // changes this task's id, so the work runs detached from it
+            Task { await dl.handle(env.request) }
+        }
         .task {
             dl.client = model.client
             await dl.loadCached()
@@ -107,7 +114,7 @@ final class DownloadsModel {
     // MARK: Start / cancel / retry / remove
 
     func start() async {
-        guard let client else { return }
+        guard client != nil else { return }
         message = nil
         switch CookbookDownloads.parse(input, picked: pickedInclude, pickedRepo: quantsRepo) {
         case .empty: return
@@ -119,26 +126,87 @@ final class DownloadsModel {
                 ? "Pick a GGUF quant first. Odysseus will not download the whole GGUF repo without an include pattern."
                 : "Pick the GGUF quant, then press Download again."
         case let .ready(target):
-            let name = CookbookDownloads.displayName(target)
-            if let dup = tasks.first(where: {
-                ($0.status == "running" || $0.status == "queued")
-                    && $0.payload["repo_id"]?.stringValue == target.repo && $0.host == server.host
-            }) {
-                message = "\(dup.name) is already downloading."
+            if await submit(target: target, payload: CookbookDownloads.payload(target, server: server), server: server) {
+                input = ""; quants = []; quantsRepo = ""; scanNote = ""
+            }
+        }
+    }
+
+    /// Hand-offs from Browse (fit-list Download, trending cards, Ollama rows).
+    func handle(_ request: CookbookHandoff.Request) async {
+        switch request {
+        case let .fill(repo):
+            input = repo
+        case let .download(repo, include, backend, requiredGB, serverKey, _):
+            if servers.count <= 1 { await poll() }
+            guard let s = servers.first(where: { $0.key == serverKey }) else {
+                message = "That server isn't configured for downloads any more."
                 return
             }
-            starting = true
-            defer { starting = false }
-            do {
-                let payload = CookbookDownloads.payload(target, server: server)
-                let sid = try await client.downloadsStart(payload)
-                let task = Self.stateTask(sid: sid, name: name, payload: payload, server: server)
+            serverHost = s.host
+            let target = CookbookDownloads.Target(repo: repo, include: include, isOllama: backend == "ollama")
+            var payload = CookbookDownloads.payload(target, server: s)
+            payload["backend"] = .string(backend)
+            // hf_transfer most often dies near the end of big files (web: required_gb >= 10 or llama.cpp).
+            payload["disable_hf_transfer"] = .bool(requiredGB >= 10 || backend == "llamacpp")
+            if !s.host.isEmpty { payload["remote_server_key"] = .string(serverKey) }
+            _ = await submit(target: target, payload: payload, server: s)
+        default:
+            break
+        }
+    }
+
+    /// Starts a download, or queues it behind the one already running on that server
+    /// (web `_runModelDownload`: one active download per host). True when accepted.
+    private func submit(target: CookbookDownloads.Target, payload: [String: JSONValue], server s: CookbookDownloads.Server) async -> Bool {
+        guard let client else { return false }
+        let name = CookbookDownloads.displayName(target)
+        let active = tasks.filter { ($0.status == "running" || $0.status == "queued") && $0.host == s.host }
+        if let dup = active.first(where: { $0.payload["repo_id"]?.stringValue == target.repo }) {
+            message = "\(dup.name) is already \(dup.status == "queued" ? "queued" : "downloading")."
+            return false
+        }
+        starting = true
+        defer { starting = false }
+        do {
+            if !active.isEmpty {
+                let qid = "queue-" + String(Int(Date().timeIntervalSince1970 * 1000), radix: 36)
+                let task = Self.stateTask(sid: qid, name: name, payload: payload, server: s).setting("status", .string("queued"))
                 try await client.downloadsUpdateTasks { tasks, _ in tasks.append(task) }
-                input = ""; quants = []; quantsRepo = ""; scanNote = ""
+                message = "Queued \(name) — waiting for the current download."
+            } else {
+                let sid = try await client.downloadsStart(payload)
+                let task = Self.stateTask(sid: sid, name: name, payload: payload, server: s)
+                try await client.downloadsUpdateTasks { tasks, _ in tasks.append(task) }
                 message = "Downloading \(name)…"
-                await poll()
+            }
+            await poll()
+            return true
+        } catch {
+            message = AppModel.describe(error)
+            return false
+        }
+    }
+
+    /// Starts the oldest queued download on each server that has nothing running.
+    private func advanceQueue() async {
+        guard let client else { return }
+        for host in Set(tasks.map(\.host)) {
+            let onHost = tasks.filter { $0.host == host }
+            guard !onHost.contains(where: { $0.status == "running" }),
+                  let next = onHost.filter({ $0.status == "queued" }).min(by: { $0.sessionId < $1.sessionId }) else { continue }
+            do {
+                let sid = try await client.downloadsStart(next.payload)
+                let old = next.sessionId
+                try await client.downloadsUpdateTasks { tasks, _ in
+                    for i in tasks.indices where tasks[i].objectValue?["sessionId"]?.stringValue == old {
+                        tasks[i] = tasks[i].setting("id", .string(sid)).setting("sessionId", .string(sid))
+                            .setting("status", .string("running"))
+                    }
+                }
             } catch {
-                message = AppModel.describe(error)
+                message = "Couldn't start queued \(next.name): \(AppModel.describe(error))"
+                try? await setSaved(next.sessionId, ["status": .string("error")])
             }
         }
     }
@@ -224,6 +292,7 @@ final class DownloadsModel {
         if tasks.contains(where: { $0.status == "completed" && previous[$0.sessionId] == "running" }) {
             await loadCached()
         }
+        if tasks.contains(where: { $0.status == "queued" }) { await advanceQueue() }
     }
 
     private func setSaved(_ sid: String, _ fields: [String: JSONValue]) async throws {
@@ -560,5 +629,14 @@ private struct CachedRow: View {
         if m.isAdapter == true { t.append("ADAPTER") }
         if m.isLocalDir == true { t.append("DIR") }
         return t
+    }
+}
+
+private extension JSONValue {
+    /// Copy of an object value with one key replaced (non-objects pass through).
+    func setting(_ key: String, _ value: JSONValue) -> JSONValue {
+        guard var o = objectValue else { return self }
+        o[key] = value
+        return .object(o)
     }
 }

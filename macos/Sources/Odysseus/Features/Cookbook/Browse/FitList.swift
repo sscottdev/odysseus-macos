@@ -79,6 +79,8 @@ struct FitRow: View {
         let p = theme.palette
         let selected = store.selectedID == row.id
         Button {
+            // Ollama rows skip the panel and fill the Download field with the tag (web `_hwfitRenderList`).
+            if row.isOllama { CookbookHandoff.post(.fill(repo: row.name)); return }
             withAnimation(Motion.fast) { store.selectedID = selected ? nil : row.id }
         } label: {
             HStack(spacing: 6) {
@@ -175,27 +177,17 @@ struct ModelDetailPanel: View {
                 }
             }
             HStack(spacing: 6) {
-                OdyButton("Download", prominent: true) {
-                    CookbookHandoff.download(repo: row.isOllama ? row.name : source.repo, model: row.name,
-                                             backend: backend.id, quant: row.quant, serverKey: store.serverKey)
-                    sent = "Sent to Download"
-                }
-                OdyButton(row.isImageGen ? "Run Image" : "Run") {
-                    // Don't serve what isn't on disk yet: start the download instead (web quick-run).
-                    if store.isDownloaded(row) {
-                        CookbookHandoff.serve(model: row.name, backend: backend.id, serverKey: store.serverKey,
-                                              configure: false, downloaded: true)
-                    } else {
-                        CookbookHandoff.download(repo: row.isOllama ? row.name : source.repo, model: row.name,
-                                                 backend: backend.id, quant: row.quant, serverKey: store.serverKey)
-                        sent = "Not downloaded yet — download started. Run again once it finishes."
-                    }
-                }
-                .help(row.isImageGen ? "Download + run as an image endpoint" : "Download + launch with smart defaults")
+                OdyButton("Download", prominent: true) { download(backend: backend.id) }
+                OdyButton(row.isImageGen ? "Run Image" : "Run") { quickRun(backend: backend.id) }
+                    .help(row.isImageGen ? "Download + run as an image endpoint" : "Download + launch with smart defaults")
                 if !row.isImageGen {
                     OdyButton("Configure") {
-                        CookbookHandoff.serve(model: row.name, backend: backend.id, serverKey: store.serverKey,
-                                              configure: true, downloaded: store.isDownloaded(row))
+                        // Same "downloaded" source as the dot (web `configBtn`); unknown cache state still opens Serve.
+                        if store.cachedKnown && !store.isDownloaded(row) {
+                            sent = "Download the model first, then configure from Serve tab"
+                        } else {
+                            CookbookHandoff.post(.serve(repo: row.name, serverKey: store.serverKey, overrides: [:], launch: false))
+                        }
                     }
                     .help("Configure & serve")
                 }
@@ -204,6 +196,40 @@ struct ModelDetailPanel: View {
             if let note { Text(note).font(.ody(10)).foregroundStyle(p.muted) }
             stats
         }
+    }
+
+    /// Web `_runModelDownload`: llama.cpp pulls only the row's GGUF quant.
+    private func download(backend: String) {
+        guard let t = HWFit.downloadTarget(row, backend: backend) else {
+            sent = HWFit.missingGGUFMessage(row)
+            return
+        }
+        CookbookHandoff.post(.download(repo: t.repo, include: t.include, backend: backend, requiredGB: row.requiredGb ?? 0,
+                                       serverKey: store.serverKey, name: row.shortName))
+        sent = "Sent to Download"
+    }
+
+    /// Web quick-run: download first if missing, else launch with hardware-scaled defaults.
+    private func quickRun(backend: String) {
+        if store.cachedKnown && !store.isDownloaded(row) {
+            download(backend: backend)
+            if sent == "Sent to Download" { sent = "Model not downloaded yet — starting download. Run again to serve once it finishes." }
+            return
+        }
+        if backend == "vllm" || backend == "sglang" {
+            let sys = store.system
+            if let err = sys?.gpuError, !err.isEmpty {
+                sent = "Can't launch: GPU driver error — \(err). Reinstall or repair the NVIDIA driver, then re-scan."
+                return
+            }
+            if sys?.hasGpu != true || (sys?.gpuCount ?? 0) <= 0 {
+                sent = "Can't launch: no GPU detected by nvidia-smi. \(backend == "vllm" ? "vLLM" : "SGLang") needs a working CUDA or ROCm device."
+                return
+            }
+        }
+        var overrides = HWFit.quickRunFields(row, system: store.system)
+        overrides["backend"] = backend
+        CookbookHandoff.post(.serve(repo: row.name, serverKey: store.serverKey, overrides: overrides, launch: true))
     }
 
     private var note: String? {
@@ -256,25 +282,38 @@ struct ModelDetailPanel: View {
     }
 }
 
-/// Browse → Download / Serve hand-offs. The sibling views observe these
-/// notifications; the Cookbook container switches to the matching tab.
+/// Browse → Download / Serve hand-offs. `CookbookView` receives the notification,
+/// switches tab and hands the request to the Download or Launch view, which acts on it
+/// once it's on screen (web: `_expandModelRow` buttons, cookbook.js trending cards).
 enum CookbookHandoff {
-    static let downloadRequest = Notification.Name("odysseus.cookbook.downloadRequest")
-    static let serveRequest = Notification.Name("odysseus.cookbook.serveRequest")
+    static let notification = Notification.Name("odysseus.cookbook.handoff")
 
-    /// userInfo: repo, model, backend, quant, server (CookbookServer.key).
-    static func download(repo: String, model: String? = nil, backend: String? = nil, quant: String? = nil, serverKey: String) {
-        var info: [String: Any] = ["repo": repo, "server": serverKey]
-        info["model"] = model
-        info["backend"] = backend
-        info["quant"] = quant
-        NotificationCenter.default.post(name: downloadRequest, object: nil, userInfo: info)
+    enum Request: Equatable {
+        /// Fill the Direct Download field (trending card, Ollama row).
+        case fill(repo: String)
+        /// Start a model download on `serverKey` (web `_runModelDownload`).
+        case download(repo: String, include: String?, backend: String, requiredGB: Double, serverKey: String, name: String)
+        /// Open the model's serve form; `launch` runs it with `overrides` (web quick-run / Configure).
+        case serve(repo: String, serverKey: String, overrides: [String: String], launch: Bool)
+        /// Reopen a serve task's form with its launch values; Launch replaces it (web Edit & relaunch).
+        case edit(sessionId: String)
+        /// Open Dependencies on a package's recipe (web `openCookbookDependencies`).
+        case dependencies(package: String, model: String, host: String)
+
+        var opensServe: Bool {
+            switch self {
+            case .serve, .edit: true
+            default: false
+            }
+        }
     }
 
-    /// userInfo: model, backend, server, configure (Bool), downloaded (Bool).
-    static func serve(model: String, backend: String, serverKey: String, configure: Bool, downloaded: Bool) {
-        NotificationCenter.default.post(name: serveRequest, object: nil, userInfo: [
-            "model": model, "backend": backend, "server": serverKey, "configure": configure, "downloaded": downloaded,
-        ])
+    struct Envelope: Equatable {
+        let id = UUID()
+        let request: Request
+    }
+
+    static func post(_ r: Request) {
+        NotificationCenter.default.post(name: notification, object: Envelope(request: r))
     }
 }
