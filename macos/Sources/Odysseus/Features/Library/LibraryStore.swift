@@ -48,8 +48,10 @@ final class LibraryStore {
         self.client = client
         let ids = UserDefaults.standard.stringArray(forKey: "library.openTabs") ?? []
         let titles = UserDefaults.standard.stringArray(forKey: "library.openTitles") ?? []
-        openTabs = zip(ids, titles + Array(repeating: "", count: max(0, ids.count - titles.count)))
-            .map { LibraryDocument(id: $0, title: $1) }
+        let langs = UserDefaults.standard.stringArray(forKey: "library.openLanguages") ?? []
+        openTabs = ids.enumerated().map { i, id in
+            LibraryDocument(id: id, title: i < titles.count ? titles[i] : nil, language: i < langs.count && !langs[i].isEmpty ? langs[i] : nil)
+        }
         activeTab = UserDefaults.standard.string(forKey: "library.activeTab").flatMap { id in
             openTabs.contains { $0.id == id } ? id : nil
         }
@@ -302,5 +304,6 @@ final class LibraryStore {
     private func persistTabs() {
         UserDefaults.standard.set(openTabs.map(\.id), forKey: "library.openTabs")
         UserDefaults.standard.set(openTabs.map { $0.title ?? "" }, forKey: "library.openTitles")
+        UserDefaults.standard.set(openTabs.map { $0.language ?? "" }, forKey: "library.openLanguages")
     }
 }
