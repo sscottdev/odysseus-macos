@@ -233,6 +233,7 @@ struct QueuedStrip: View {
 /// Web .msg-user / .msg-ai: 18px corners with the speaker's bottom corner square.
 struct MessageView: View, Equatable {
     @Environment(ThemeStore.self) private var theme
+    @Environment(\.chatLook) private var look
     let message: ChatMessage
     let model: AppModel
     let isLast: Bool
@@ -266,7 +267,7 @@ struct MessageView: View, Equatable {
                             }
                         } cancel: { editing = nil }
                     } else if user {
-                        Text(message.text).textSelection(.enabled)
+                        Text(look.textEmojis ? Emoji.textify(message.text) : message.text).textSelection(.enabled)
                     } else {
                         AssistantBody(message: message, model: model, streaming: streaming)
                     }
