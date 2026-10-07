@@ -18,6 +18,7 @@ struct ResearchReportView: View {
     @State private var busy: String?
     @State private var actionError: String?
     @State private var confirmDelete = false
+    @State private var visual: LoadState<String>?
 
     static let categories: [String: (label: String, symbol: String)] = [
         "product": ("Product", "bag"),
@@ -36,6 +37,8 @@ struct ResearchReportView: View {
                 if let actionError { Text(actionError).font(.ody(11)).foregroundStyle(p.accent).lineLimit(1) }
                 OdyButton(busy == "discuss" ? "Creating…" : "Discuss") { Task { await discuss() } }
                     .help("Open a follow-up chat with this research as context")
+                OdyButton("Visual report") { Task { await openVisual() } }
+                    .help("The report as the web's visual page, with images and charts")
                 OdyButton(busy == "copied" ? "Copied" : "Copy") { copy() }
                     .help("Copy the report, findings and sources as markdown")
                 OdyIconButton(symbol: "trash", label: "Delete research") { confirmDelete = true }
@@ -48,6 +51,24 @@ struct ResearchReportView: View {
             }
         }
         .task(id: id) { await load() }
+        .sheet(isPresented: Binding(get: { visual != nil }, set: { if !$0 { visual = nil } })) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Visual report").font(.odySans(14, .semibold)).foregroundStyle(p.accent)
+                    Spacer()
+                    OdyIconButton(symbol: "xmark", label: "Close visual report") { visual = nil }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 16).frame(height: 44)
+                if let visual {
+                    Loadable(state: visual, retry: { Task { await openVisual() } }) { html in
+                        HTMLPreview(html: html, baseURL: model.client.baseURL)
+                    }
+                }
+            }
+            .frame(minWidth: 860, idealWidth: 1000, minHeight: 640, idealHeight: 760)
+            .background(p.bg)
+        }
         .confirmationDialog("Delete this research? This permanently removes it from disk.", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 Task {
@@ -55,6 +76,13 @@ struct ResearchReportView: View {
                 }
             }
         }
+    }
+
+    /// Web "Open Visual Report" (chatRenderer.js:1241, research/panel.js:1033): GET /api/research/report/{id}.
+    private func openVisual() async {
+        visual = .loading
+        do { visual = .loaded(try await model.client.researchVisualReport(id)) }
+        catch { visual = .failed(AppModel.describe(error)) }
     }
 
     private func load() async {

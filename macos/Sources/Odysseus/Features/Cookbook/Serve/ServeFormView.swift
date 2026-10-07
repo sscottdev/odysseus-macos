@@ -14,6 +14,15 @@ struct ServeForm: View {
     @State private var showCommand = false
     @State private var launching = false
     @State private var gate: CookbookServeModel.Gate?
+    /// Gates the user already confirmed for this launch attempt.
+    @State private var confirmed = CookbookServeModel.Overrides()
+    @State private var replaceTask: ServeTask?
+    @State private var autoLaunch = false
+    @State private var probe: ServeGPUProbe?
+    @State private var probing = false
+    @State private var profile: ServeProfiles?
+    @State private var fitNote: String?
+    @State private var estimating = false
 
     /// Every checkbox field, so saved state can turn flags off as well as on.
     static let allFlags = [
@@ -26,7 +35,24 @@ struct ServeForm: View {
     init(model: CookbookServeModel, cached: CachedModel) {
         self.model = model
         self.cached = cached
-        _f = State(initialValue: model.fields(for: cached))
+        var initial = model.fields(for: cached)
+        var manual: String?
+        if let seed = model.seed, seed.repo == cached.repoId {
+            if let b = seed.overrides["backend"] ?? seed.fields?["backend"], !b.isEmpty, b != initial["backend"],
+               ServeCommand.backendChoices(for: model.target).contains(b) {
+                initial = model.defaults(for: cached, backend: b)
+            }
+            if let saved = seed.fields {
+                for (k, v) in saved.text where !k.hasPrefix("_") { initial[k] = v }
+                for k in Self.allFlags { initial.set(k, saved.on(k)) }
+            }
+            for (k, v) in seed.overrides { initial[k] = v }
+            manual = seed.command
+            _replaceTask = State(initialValue: seed.replace)
+            _autoLaunch = State(initialValue: seed.launch)
+        }
+        _f = State(initialValue: initial)
+        _manualCommand = State(initialValue: manual)
     }
 
     private var backend: String { f["backend"] }
@@ -38,6 +64,14 @@ struct ServeForm: View {
     var body: some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 12) {
+            if let replaceTask {
+                HStack(spacing: 8) {
+                    Text("Editing \(replaceTask.name) — Launch stops it and starts this configuration.")
+                        .font(.ody(11)).foregroundStyle(p.accent)
+                    Spacer()
+                    OdyButton("Launch as new") { self.replaceTask = nil }
+                }
+            }
             if cached.status != "ready" || cached.hasIncomplete == true {
                 warning("This model's download isn't complete yet (\(cached.size ?? "partial")). The serve will start but is likely to crash on a missing shard.")
             }
@@ -60,7 +94,22 @@ struct ServeForm: View {
                     OdyField("~/venv or conda-env", text: bind("venv"))
                 }
                 field("Port", "HTTP port for the API server") { OdyField("8000", text: bind("port")) }
-                if !llamaCPU { field("GPUs", "Toggle which GPUs to use") { gpuButtons } }
+                if !llamaCPU {
+                    field("GPUs", "Toggle which GPUs to use") {
+                        HStack(spacing: 6) {
+                            gpuButtons
+                            if probing { ProgressView().controlSize(.mini) } else {
+                                OdyIconButton(symbol: "gauge.with.dots.needle.50percent", label: "Probe GPUs") {
+                                    Task { await probeGPUs() }
+                                }
+                                .help("Probe GPU memory and the processes using it")
+                            }
+                        }
+                    }
+                }
+            }
+            if let probe, !llamaCPU {
+                GPUProbeList(probe: probe, target: model.target, client: model.client) { await probeGPUs() }
             }
             if on("llamacpp", "ollama") && cached.runnableGGUFs.count > 1 {
                 field("GGUF File", "Choose the exact GGUF artifact to serve from this cached model folder.") {
@@ -76,7 +125,15 @@ struct ServeForm: View {
                         field("TP", "Tensor Parallelism — split model across N GPUs") { menu("tp", ["1", "2", "4", "8"].map { ($0, $0) }) }
                     }
                     field("Context", backend == "mlx" ? "MLX-LM has no context flag; this maps to --max-tokens." : "Max tokens per request.") {
-                        OdyField("8192", text: bind("ctx"))
+                        HStack(spacing: 4) {
+                            OdyField("8192", text: bind("ctx"))
+                            if estimating { ProgressView().controlSize(.mini) } else {
+                                OdyIconButton(symbol: "wand.and.stars", label: "Estimate the context that fits") {
+                                    Task { await estimateContext() }
+                                }
+                                .help("Size the context to this model and the selected GPUs' memory")
+                            }
+                        }
                     }
                     if on("vllm", "sglang") {
                         field("Max Seqs", "Maximum concurrent requests. Lower = less memory.") { OdyField("4", text: bind("max_seqs")) }
@@ -84,6 +141,7 @@ struct ServeForm: View {
                     }
                 }
             }
+            if let fitNote { Text(fitNote).font(.ody(10)).foregroundStyle(p.muted).fixedSize(horizontal: false, vertical: true) }
             if on("diffusers", "mlx_image") { diffusionSettings }
 
             disclosure("Advanced", isOn: $advanced) { advancedSection }
@@ -91,15 +149,23 @@ struct ServeForm: View {
 
             HStack(spacing: 8) {
                 OdyButton("Cancel") { withAnimation(Motion.fast) { model.expanded = nil } }
+                ServePresetsControl(model: model, cached: cached, fields: f, command: command,
+                                    manual: manualCommand != nil, apply: applyPreset)
                 Spacer()
                 if launching { ProgressView().controlSize(.small) }
-                OdyButton(launching ? "Launching…" : "Launch", prominent: true) { Task { await launch() } }
-                    .disabled(launching)
+                OdyButton(launching ? "Launching…" : (replaceTask == nil ? "Launch" : "Relaunch"), prominent: true) {
+                    Task { await launch() }
+                }
+                .disabled(launching)
             }
         }
         .padding(14)
         .background(p.bg.opacity(0.6), in: .rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border.opacity(0.6)))
+        .task {
+            if model.seed?.repo == cached.repoId { model.seed = nil }
+            if autoLaunch { autoLaunch = false; await launch { $0.checkBackend = true } }
+        }
         .onChange(of: model.target) { _, t in
             let choices = ServeCommand.backendChoices(for: t)
             if !choices.contains(backend) { f["backend"] = choices[0] }
@@ -107,13 +173,15 @@ struct ServeForm: View {
         .confirmationDialog(gateTitle, isPresented: Binding(get: { gate != nil }, set: { if !$0 { gate = nil } }), titleVisibility: .visible) {
             switch gate {
             case .portClash:
-                Button("Stop & launch") { Task { await launch(.init(stopClashing: true)) } }
-                Button("Launch on next free port") { Task { await launch(.init(nextPort: true)) } }
+                Button("Stop & launch") { Task { await launch { $0.stopClashing = true } } }
+                Button("Launch on next free port") { Task { await launch { $0.nextPort = true } } }
             case .noGPU:
-                Button("Launch anyway", role: .destructive) { Task { await launch(.init(ignoreNoGPU: true)) } }
+                Button("Launch anyway", role: .destructive) { Task { await launch { $0.ignoreNoGPU = true } } }
+            case .busyGPU:
+                Button("Launch anyway", role: .destructive) { Task { await launch { $0.ignoreBusyGPU = true } } }
             case nil: EmptyView()
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { confirmed = .init() }
         } message: {
             Text(gateMessage)
         }
@@ -295,18 +363,62 @@ struct ServeForm: View {
         }
     }
 
+    // MARK: GPU probe, context fit, presets
+
+    private func probeGPUs() async {
+        probing = true
+        defer { probing = false }
+        let t = model.target
+        do { probe = try await model.client.serveGPUs(host: t.host, sshPort: t.sshPort) }
+        catch { probe = ServeGPUProbe(ok: false, gpus: [], error: AppModel.describe(error)) }
+    }
+
+    /// Web `_runContextAuto`: fetch the model/hardware profile, estimate, apply, clamp to the trained limit.
+    private func estimateContext() async {
+        estimating = true
+        defer { estimating = false }
+        let t = model.target
+        if profile == nil {
+            profile = try? await model.client.serveProfiles(model: cached.repoId, modelPath: f["model_path"], host: t.host, sshPort: t.sshPort)
+        }
+        let fit = CookbookTools.contextFit(Self.fitInputs(cached, fields: f, profile: profile), fields: f,
+                                           system: profile?.system?.error == nil ? profile?.system : nil)
+        if let ctx = fit?.ctx {
+            f["ctx"] = String(ctx)
+            fitNote = "Auto \(ctx.formatted()) · \(fit?.reason ?? "")"
+        } else {
+            fitNote = fit?.reason ?? profile?.modelProbeError.flatMap { $0.isEmpty ? nil : $0 }
+                ?? "No context estimate for this engine."
+        }
+        if let cap = profile?.modelCtxMax, cap > 0, let v = Int(f["ctx"]), v > cap { f["ctx"] = String(cap) }
+    }
+
+    private func applyPreset(_ p: ServePreset) {
+        var next = p.fields["backend"].isEmpty || p.fields["backend"] == f["backend"] ? f
+            : model.defaults(for: cached, backend: p.fields["backend"])
+        for (k, v) in p.fields.text where !k.hasPrefix("_") { next[k] = v }
+        for k in Self.allFlags { next.set(k, p.fields.on(k)) }
+        f = next
+        manualCommand = p.manualCommand
+        model.notice = ("Loaded \"\(p.label)\"", false)
+    }
+
     // MARK: Launch
 
-    private func launch(_ overrides: CookbookServeModel.Overrides = .init()) async {
+    private func launch(_ confirm: (inout CookbookServeModel.Overrides) -> Void = { _ in }) async {
         launching = true
         defer { launching = false }
-        gate = await model.launch(cached, fields: f, command: command, overrides: overrides)
+        confirm(&confirmed)
+        confirmed.replace = replaceTask
+        gate = await model.launch(cached, fields: f, command: command, overrides: confirmed)
+        if gate == nil { confirmed = .init() }
     }
 
     private var gateTitle: String {
         switch gate {
         case let .portClash(port, _): port.isEmpty ? "Server already running" : "Port \(port) in use"
         case .noGPU: "No GPU detected"
+        case .busyGPU: "GPU already in use"
         case nil: ""
         }
     }
@@ -318,6 +430,8 @@ struct ServeForm: View {
             return "\(names.count) model\(names.count == 1 ? "" : "s") already serving on \(where_) (\(names.joined(separator: ", ")))\(port.isEmpty ? "" : " on port \(port)"). Stop it first, or launch on the next free port?"
         case let .noGPU(engine):
             return "No GPU detected on \(where_). \(engine) needs a visible CUDA/ROCm accelerator to start — launching now will most likely crash early."
+        case let .busyGPU(issues):
+            return "GPU preflight found existing load on \(where_): \(issues.joined(separator: "; ")). Launch \(cached.shortName) anyway?"
         case nil: return ""
         }
     }

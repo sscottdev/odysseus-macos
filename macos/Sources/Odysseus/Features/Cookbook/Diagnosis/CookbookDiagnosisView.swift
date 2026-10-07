@@ -40,6 +40,7 @@ struct CookbookDiagnosisView: View {
                                           output: item.task.outputTail ?? "", cmd: item.task.cmd ?? "",
                                           server: server(for: item.task),
                                           openDependency: { dependency = DependencyFocus(id: $0) },
+                                          relaunch: item.task.type == "serve" ? { await relaunch(item.task, $0) } : nil,
                                           dismiss: { dismissed.insert(key(item.task, item.diagnosis)) })
                         }
                     }
@@ -96,6 +97,21 @@ struct CookbookDiagnosisView: View {
         catch { if case .loaded = tasks {} else { tasks = .failed(AppModel.describe(error)) } }
     }
 
+    /// "Retry with …": kill the failed serve and relaunch it with the adjusted command,
+    /// replacing its card (web `_serveAutoRetry*`, cookbookRunning.js:1622-1729).
+    private func relaunch(_ task: DiagTask, _ cmd: String) async -> String {
+        do {
+            guard let t = try await model.client.runningCookbookState().tasks.first(where: { $0.sessionId == task.sessionId }) else {
+                return "That task is no longer in the Cookbook; copy the command and launch it from Serve."
+            }
+            _ = try await RunningTasksModel.relaunch(t, command: cmd, client: model.client)
+            await load()
+            return "Relaunched \(t.name) with the adjusted command."
+        } catch {
+            return "Relaunch failed: \(AppModel.describe(error))"
+        }
+    }
+
     private func key(_ task: DiagTask, _ d: CookbookDiagnosis) -> String { task.sessionId + "|" + d.message }
 
     /// Failed tasks with a diagnosis. Healthy serve logs are only pattern-matched once
@@ -125,10 +141,14 @@ struct DiagnosisCard: View {
     let cmd: String
     let server: DiagServer?
     let openDependency: (String) -> Void
+    /// Relaunches the task with a new command; returns a status line. Nil when not a serve task.
+    var relaunch: ((String) async -> String)? = nil
     let dismiss: () -> Void
 
     @Environment(ThemeStore.self) private var theme
     @State private var adjusted: (label: String, cmd: String)?
+    @State private var relaunchNote: String?
+    @State private var relaunching = false
     @State private var run: DiagCommandRun?
     @State private var copied = false
     @State private var showOutput = false
@@ -163,7 +183,9 @@ struct DiagnosisCard: View {
                 DiagFlowLayout {
                     ForEach(Array(diagnosis.actions.enumerated()), id: \.offset) { _, action in
                         DiagButton(title: action.label, symbol: Self.symbol(action.label),
-                                   busy: run?.running == true && run?.title == action.label) { perform(action) }
+                                   busy: (run?.running == true && run?.title == action.label)
+                                       || (relaunching && adjusted?.label == action.label)) { perform(action) }
+                            .disabled(relaunching)
                     }
                 }
             }
@@ -171,7 +193,8 @@ struct DiagnosisCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Adjusted command — \(adjusted.label)").font(.ody(10, .semibold)).foregroundStyle(p.muted)
                     DiagOutputBox(text: adjusted.cmd, maxHeight: 90, copyable: true)
-                    Text("Relaunch it from Serve, or paste it into the serve form.").font(.ody(10)).foregroundStyle(p.muted)
+                    Text(relaunchNote ?? (relaunch == nil ? "Relaunch it from Serve, or paste it into the serve form." : "Relaunching…"))
+                        .font(.ody(10)).foregroundStyle(p.muted)
                 }
             }
             if let run { DiagRunView(run: run) }
@@ -199,7 +222,14 @@ struct DiagnosisCard: View {
         case let .copy(text): DiagPasteboard.copy(text)
         case let .open(url): NSWorkspace.shared.open(url)
         case let .dependency(name): openDependency(name)
-        case let .adjust(edit): adjusted = (action.label, edit.apply(to: cmd))
+        case let .adjust(edit):
+            let next = edit.apply(to: cmd)
+            adjusted = (action.label, next)
+            relaunchNote = nil
+            if let relaunch {
+                relaunching = true
+                Task { relaunchNote = await relaunch(next); relaunching = false }
+            }
         case let .run(command):
             let r = DiagCommandRun(title: action.label)
             run = r

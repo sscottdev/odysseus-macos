@@ -270,6 +270,12 @@ private struct RunningTaskCard: View {
         let live = RunningTaskRules.isLive(row.status)
         return Menu {
             Button("Restart", systemImage: "arrow.counterclockwise") { Task { await store.restart(row) } }
+            if task.type == "serve", task.payload["repo_id"] != nil {
+                // Reopens the serve form with this task's values; Launch replaces it (web _openServeEditForTask).
+                Button("Edit & relaunch", systemImage: "slider.horizontal.3") {
+                    CookbookHandoff.post(.edit(sessionId: task.sessionId))
+                }
+            }
             if task.type == "serve", !task.command.isEmpty {
                 Button("Register endpoint", systemImage: "plus.circle") { Task { await store.registerEndpoint(task) } }
             }

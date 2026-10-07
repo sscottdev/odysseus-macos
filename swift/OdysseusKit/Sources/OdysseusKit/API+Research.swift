@@ -206,4 +206,9 @@ extension OdysseusClient {
         let reply: Reply = try await send(request("api/research/spinoff/\(id)", method: "POST"))
         return reply.sessionId
     }
+
+    /// `GET /api/research/report/{id}`: the self-contained visual report page (src/visual_report.py).
+    public func researchVisualReport(_ id: String) async throws -> String {
+        String(decoding: try await data("api/research/report/\(id)"), as: UTF8.self)
+    }
 }

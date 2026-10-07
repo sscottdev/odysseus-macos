@@ -7,6 +7,9 @@ struct CompareSlot: Hashable, Identifiable {
     var id = UUID()
     var endpointID: String
     var model: String
+    /// Search mode: the web-search provider id; `endpointID`/`model` are then the
+    /// optional analysis model (empty = results only).
+    var provider = ""
 
     /// Slot label: letters (A, B, …) like the web's parallel mode.
     static func letter(_ i: Int) -> String { String(Character(UnicodeScalar(UInt8(65 + i)))) }
@@ -53,8 +56,10 @@ struct CompareCandidate: Hashable, Identifiable {
     static func restore(_ saved: [[String]], from list: [CompareCandidate]) -> [CompareSlot] {
         guard !list.isEmpty else { return [] }
         var slots = saved.prefix(8).compactMap { pair -> CompareSlot? in
-            guard pair.count == 2 else { return nil }
-            return (list.first { $0.endpointID == pair[0] && $0.model == pair[1] } ?? list.first { $0.model == pair[1] })?.slot
+            guard pair.count >= 2 else { return nil }
+            var slot = (list.first { $0.endpointID == pair[0] && $0.model == pair[1] } ?? list.first { $0.model == pair[1] })?.slot
+            slot?.provider = pair.count > 2 ? pair[2] : ""
+            return slot
         }
         while slots.count < 2 { slots.append(list[min(slots.count, list.count - 1)].slot) }
         return slots
@@ -66,6 +71,10 @@ struct CompareModelSelector: View {
     @Environment(ThemeStore.self) private var theme
     let model: AppModel
     @Binding var selection: [CompareSlot]
+    var mode: CompareMode = .chat
+    var providers: [SearchProvider] = []
+    /// Tallest the rows get before they scroll.
+    var maxRowsHeight: CGFloat = .infinity
 
     static let maxSlots = 8
     static let storageKey = "odysseus-compare-selections-chat"
@@ -73,18 +82,25 @@ struct CompareModelSelector: View {
     @State private var candidates: LoadState<[CompareCandidate]> = .loading
     @State private var shuffled = false
     @State private var showScoreboard = false
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         Loadable(state: candidates, retry: { Task { await load() } }) { list in
             if list.isEmpty {
                 EmptyState(symbol: "cpu", title: "No chat models available")
             } else {
-                rows(list)
+                // Inset like every other screen's content (PARITY.md visual defect 1).
+                // Content height when it fits, scrolling beyond that (no empty band below).
+                ScrollView {
+                    rows(list).padding(.horizontal, 20).padding(.vertical, 12)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .frame(height: contentHeight > 0 ? min(contentHeight, maxRowsHeight) : nil)
             }
         }
         .task { await load() }
         .onChange(of: selection) { _, slots in
-            UserDefaults.standard.set(slots.map { [$0.endpointID, $0.model] }, forKey: Self.storageKey)
+            UserDefaults.standard.set(slots.map { [$0.endpointID, $0.model, $0.provider] }, forKey: Self.storageKey)
         }
         .sheet(isPresented: $showScoreboard) {
             CompareScoreboardSheet(model: model)
@@ -117,10 +133,12 @@ struct CompareModelSelector: View {
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
                             .accessibilityLabel("Model \(CompareSlot.letter(i)) hidden by shuffle")
                     } else {
-                        CompareModelPicker(candidates: list, slot: slot, letter: CompareSlot.letter(i)) { c in
+                        if mode == .search { providerMenu(slot) }
+                        CompareModelPicker(candidates: list, slot: slot, letter: CompareSlot.letter(i),
+                                           noneLabel: mode == .search ? "Results only (no analysis)" : nil) { c in
                             guard let j = selection.firstIndex(where: { $0.id == slot.id }) else { return }
-                            selection[j].endpointID = c.endpointID
-                            selection[j].model = c.model
+                            selection[j].endpointID = c?.endpointID ?? ""
+                            selection[j].model = c?.model ?? ""
                         }
                     }
                     if selection.count > 2 {
@@ -148,6 +166,32 @@ struct CompareModelSelector: View {
                 OdyButton("Scoreboard") { showScoreboard = true }
             }
         }
+    }
+
+    /// Search mode: which web-search provider this pane queries (web selector.js:568-668).
+    private func providerMenu(_ slot: CompareSlot) -> some View {
+        let p = theme.palette
+        let current = providers.first { $0.id == slot.provider }
+        return Menu {
+            ForEach(providers) { prov in
+                Button(prov.label + (prov.available == false ? " (not configured)" : "")) {
+                    if let j = selection.firstIndex(where: { $0.id == slot.id }) { selection[j].provider = prov.id }
+                }
+                .disabled(prov.available == false)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundStyle(p.muted)
+                Text(current?.label ?? "Provider").lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(p.muted)
+            }
+            .font(.ody(12)).foregroundStyle(p.fg)
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(p.bg, in: .rect(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("Search provider")
     }
 
     /// New slot: the next model in the list, or a random unused one while shuffled.
@@ -179,7 +223,9 @@ struct CompareModelPicker: View {
     let candidates: [CompareCandidate]
     let slot: CompareSlot
     let letter: String
-    let onSelect: (CompareCandidate) -> Void
+    /// Offers a "no model" row first (Search mode's results-only panes).
+    var noneLabel: String? = nil
+    let onSelect: (CompareCandidate?) -> Void
 
     @State private var open = false
     @State private var query = ""
@@ -190,7 +236,7 @@ struct CompareModelPicker: View {
 
     var body: some View {
         let p = theme.palette
-        let label = current?.label ?? CompareCandidate.shortName(slot.model)
+        let label = current?.label ?? (slot.model.isEmpty ? noneLabel ?? "—" : CompareCandidate.shortName(slot.model))
         Button { query = ""; open = true } label: {
             HStack(spacing: 6) {
                 Text(label).lineLimit(1).truncationMode(.middle)
@@ -230,6 +276,11 @@ struct CompareModelPicker: View {
                 .onSubmit { if let first = matches.first { pick(first) } }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
+                    if let noneLabel {
+                        OdyRow(selected: slot.model.isEmpty, action: { onSelect(nil); open = false }) {
+                            Text(noneLabel).font(.ody(12)).italic().foregroundStyle(p.muted)
+                        }
+                    }
                     if matches.isEmpty {
                         Text("No matches").font(.ody(11)).italic().foregroundStyle(p.muted).padding(8)
                     }

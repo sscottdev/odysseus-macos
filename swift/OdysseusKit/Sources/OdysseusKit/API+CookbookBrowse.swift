@@ -115,6 +115,8 @@ public struct HWSystem: Decodable, Sendable, Equatable {
         public var vramEach: Double?
         public var count: Int?
         public var vramTotal: Double?
+        public var indices: [Int]?
+        public var useCount: Int?
     }
     public struct Warning: Decodable, Sendable, Equatable { public var title: String?; public var message: String? }
 
@@ -130,6 +132,8 @@ public struct HWSystem: Decodable, Sendable, Equatable {
     public var detectedGpuCount: Int?
     public var gpus: [GPU]?
     public var gpuGroups: [Group]?
+    /// The GPU pool the route picked for this scan (`active_group`), with `use_count`.
+    public var activeGroup: Group?
     public var backend: String?
     public var platform: String?
     public var unifiedMemory: Bool?
@@ -189,7 +193,7 @@ public enum FitLevel: String, Sendable, CaseIterable {
 /// One ranked row (hwfit `/models`, normalised `/image-models`, or a merged Ollama tag).
 public struct FitModel: Decodable, Sendable, Identifiable, Equatable {
     public struct Scores: Decodable, Sendable, Equatable { public var quality, speed, fit, context: Double? }
-    public struct GGUFSource: Decodable, Sendable, Equatable { public var repo: String?; public var provider: String? }
+    public struct GGUFSource: Decodable, Sendable, Equatable { public var repo: String?; public var provider: String?; public var file: String? }
 
     public var name: String
     public var provider: String?
@@ -605,6 +609,52 @@ public enum HWFit {
                 out.append(row)
             }
         }
+        return out
+    }
+}
+
+// MARK: - Fit-list actions (web `_expandModelRow`, cookbookDownload.js `_runModelDownload`)
+
+extension HWFit {
+    /// What the fit row's Download pulls. llama.cpp needs a GGUF source and pulls one quant;
+    /// nil means there is no GGUF to fetch (show `missingGGUFMessage`).
+    public static func downloadTarget(_ m: FitModel, backend: String) -> (repo: String, include: String?)? {
+        if backend == "ollama" { return (m.name, nil) }
+        guard backend == "llamacpp" else { return (m.quantRepo ?? m.name, nil) }
+        if let src = m.ggufSources?.first(where: { !($0.repo ?? "").isEmpty }), let repo = src.repo {
+            return (repo, src.file ?? m.quant.map { "*\($0)*" } ?? "*.gguf")
+        }
+        let hay = "\(m.quantRepo ?? "") \(m.name)".lowercased()
+        guard m.isGguf == true || hay.contains("gguf") else { return nil }
+        return (m.quantRepo ?? m.name, m.quant.map { "*\($0)*" } ?? "*.gguf")
+    }
+
+    public static func missingGGUFMessage(_ m: FitModel) -> String {
+        if m.name.range(of: #"\bnvfp4\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return "\(m.name) is an NVIDIA NVFP4 checkpoint, not a GGUF download. Pick the base model row with an Unsloth GGUF source, or paste the GGUF repo directly."
+        }
+        return "No GGUF source is configured for \(m.name). Pick a model with a GGUF source, or paste the GGUF repo in Download."
+    }
+
+    /// Quick-run "smart defaults" as serve-form fields (web quick-run, cookbook-hwfit.js:1838-1870):
+    /// the smallest TP that holds the model in the active GPU pool, context scaled to the VRAM
+    /// headroom, and GPU memory utilisation.
+    public static func quickRunFields(_ m: FitModel, system: HWSystem?) -> [String: String] {
+        let grp = system?.activeGroup
+        let pool = grp?.useCount ?? system?.gpuCount ?? 1
+        let count = Double(max(system?.gpuCount ?? 1, 1))
+        let perGPU = grp?.vramEach ?? system?.gpuVramGb.map { $0 / count } ?? 20
+        let gpuMem = perGPU > 0 ? perGPU : 20
+        let need = (m.requiredGb ?? 0) > 0 ? m.requiredGb! : 10
+        var opts = [1, 2, 4, 8, 16].filter { $0 <= pool }
+        if pool > 0, !opts.contains(pool) { opts.append(pool) }
+        let tp = opts.first { Double($0) * gpuMem >= need } ?? opts.last ?? 1
+        let headroom = Double(tp) * gpuMem - need
+        var ctx = m.contextLength ?? 8192
+        if headroom < 4 { ctx = min(ctx, 4096) } else if headroom < 8 { ctx = min(ctx, 8192) } else if headroom < 16 { ctx = min(ctx, 16384) }
+        var out = ["tp": String(tp), "ctx": String(ctx),
+                   "gpu_mem": need / (Double(tp) * gpuMem) > 0.8 ? "0.95" : "0.90"]
+        if let idx = grp?.indices, !idx.isEmpty { out["gpus"] = idx.prefix(tp).map(String.init).joined(separator: ",") }
         return out
     }
 }

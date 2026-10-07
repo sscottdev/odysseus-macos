@@ -27,6 +27,8 @@ struct ServeTask: Identifiable {
     var cmd: String
     var endpointId: String?
     var savedStatus: String
+    /// The serve form values it was launched with (`payload._fields`).
+    var fields: JSONValue?
     var id: String { sessionId }
     var port: String { ServeCommand.port(of: cmd) }
 
@@ -41,6 +43,7 @@ struct ServeTask: Identifiable {
         sshPort = v["sshPort"]?.stringValue ?? p?["ssh_port"]?.stringValue ?? ""
         cmd = p?["_cmd"]?.stringValue ?? ""
         endpointId = p?["_endpointId"]?.stringValue
+        fields = p?["_fields"]
         savedStatus = v["status"]?.stringValue ?? ""
     }
 }
@@ -52,13 +55,33 @@ final class CookbookServeModel {
     enum Gate: Equatable {
         case portClash(port: String, names: [String])
         case noGPU(engine: String)
+        case busyGPU(issues: [String])
     }
 
-    struct Overrides { var stopClashing = false; var nextPort = false; var ignoreNoGPU = false }
+    struct Overrides {
+        var stopClashing = false, nextPort = false, ignoreNoGPU = false, ignoreBusyGPU = false
+        /// Quick-run: check the engine is installed first (web `_ensureBackendInstalled`).
+        var checkBackend = false
+        /// Edit & relaunch: the serve this launch replaces, stopped first (web `_replaceTaskId`).
+        var replace: ServeTask?
+    }
+
+    /// How a hand-off opens a model's serve form (Browse Run/Configure, Edit & relaunch).
+    struct FormSeed {
+        var repo: String
+        var fields: ServeFields?
+        var overrides: [String: String] = [:]
+        var command: String?
+        var launch = false
+        var replace: ServeTask?
+    }
 
     let client: OdysseusClient
     private(set) var servers: [ServeServer] = []
-    var serverKey = "local" { didSet { if serverKey != oldValue { Task { await targetChanged() } } } }
+    var serverKey = "local" { didSet { if serverKey != oldValue && !quietKeyChange { Task { await targetChanged() } } } }
+    @ObservationIgnored private var quietKeyChange = false
+    /// Consumed by the `ServeForm` it names.
+    var seed: FormSeed?
     private(set) var scan: LoadState<[CachedModel]> = .loading
     private(set) var hwBackend = ""
     private(set) var gpuCount = 0
@@ -178,6 +201,47 @@ final class CookbookServeModel {
         return s.contains(/^(home|mnt|media|data|opt|srv|var)\//) ? "/" + s : s
     }
 
+    // MARK: Hand-offs (web `openServePanelForRepo`, `_openServeEditForTask`)
+
+    func handle(_ request: CookbookHandoff.Request) async {
+        switch request {
+        case let .serve(repo, key, overrides, launch):
+            await open(repo: repo, serverKey: key, seed: FormSeed(repo: repo, overrides: overrides, launch: launch))
+        case let .edit(sessionId):
+            await reloadState()
+            guard let t = tasks.first(where: { $0.sessionId == sessionId }) else {
+                notice = ("That serve task is gone.", true); return
+            }
+            let key = t.serverKey.isEmpty ? (servers.first { $0.host == t.host }?.key ?? "local") : t.serverKey
+            await open(repo: t.repo, serverKey: key, seed: FormSeed(
+                repo: t.repo, fields: t.fields.map { ServeFields(json: $0) },
+                command: t.fields == nil && !t.cmd.isEmpty ? t.cmd : nil, replace: t))
+        default:
+            break
+        }
+    }
+
+    /// Selects the server, finds the cached model (exact repo or same short name) and expands its form.
+    private func open(repo: String, serverKey key: String, seed s: FormSeed) async {
+        if servers.isEmpty { await reloadState() }
+        if serverKey != key || !(servers.contains { $0.key == key }) || models.isEmpty {
+            quietKeyChange = true
+            serverKey = servers.contains { $0.key == key } ? key : "local"
+            quietKeyChange = false
+            await targetChanged()
+        }
+        let short = repo.split(separator: "/").last.map(String.init) ?? repo
+        guard let m = models.first(where: { $0.repoId == repo })
+            ?? models.first(where: { $0.repoId == short || $0.repoId.hasSuffix("/" + short) }) else {
+            notice = ("\(short) isn't in \(server.label)'s cached models yet. Download it first, then refresh.", true)
+            return
+        }
+        var seed = s
+        seed.repo = m.repoId
+        self.seed = seed
+        expanded = m.repoId
+    }
+
     // MARK: Form defaults (web panel open)
 
     /// Saved values for this repo (`serveState._byRepo`), else code defaults.
@@ -257,6 +321,10 @@ final class CookbookServeModel {
             notice = ("\(w.title): \(w.body)", true)
             return nil
         }
+        if let old = overrides.replace {
+            await stop(old)
+            try? await Task.sleep(for: .seconds(2))
+        }
         // Port clash with a serve this cookbook already runs on the same target.
         let newPort = ServeCommand.port(of: cmd)
         let clashing = tasks.filter { task in
@@ -277,9 +345,22 @@ final class CookbookServeModel {
                 return .portClash(port: newPort, names: clashing.map(\.repo))
             }
         }
-        if ["vllm", "sglang", "diffusers"].contains(backend) && !overrides.ignoreNoGPU,
-           let probe = try? await client.serveGPUs(host: t.host, sshPort: t.sshPort), (probe.gpus ?? []).isEmpty {
-            return .noGPU(engine: ServeCommand.label(backend))
+        let wantsGPU = ["vllm", "sglang", "diffusers"].contains(backend) && !overrides.ignoreNoGPU
+        let wantsBusy = !overrides.ignoreBusyGPU && CookbookTools.needsGPUPreflight(cmd: cmd, repo: m.repoId)
+        if wantsGPU || wantsBusy, let probe = try? await client.serveGPUs(host: t.host, sshPort: t.sshPort), probe.ok != false {
+            if wantsGPU && (probe.gpus ?? []).isEmpty { return .noGPU(engine: ServeCommand.label(backend)) }
+            let issues = CookbookTools.gpuPreflightIssues(probe, selected: CookbookTools.selectedGPUIndexes(f["gpus"]))
+            if wantsBusy && !issues.isEmpty {
+                return .busyGPU(issues: Array(issues.prefix(6)) + (issues.count > 6 ? ["+\(issues.count - 6) more"] : []))
+            }
+        }
+        if overrides.checkBackend, let pkg = CookbookTools.dependencyPackage(backend: backend, model: m.repoId),
+           let pkgs = try? await client.dependencyPackages(server: t.host.isEmpty ? nil : DiagServer(
+               host: t.host, name: server.name, port: server.sshPort, envPath: f["venv"], platform: t.platform)),
+           pkgs.contains(where: { $0.name == pkg }), !pkgs.contains(where: { $0.name == pkg && $0.installed == true }) {
+            notice = ("\(pkg) not installed on \(t.host.isEmpty ? "local" : t.host). Opening Dependencies — pick your model and click Run.", true)
+            CookbookHandoff.post(.dependencies(package: pkg, model: m.repoId, host: t.host))
+            return nil
         }
 
         let s = server
@@ -395,7 +476,7 @@ final class CookbookServeModel {
 
     /// Read-modify-write on cookbook state: re-read first so changes another
     /// client made in the meantime aren't clobbered.
-    private func mutateState(_ change: (inout [String: JSONValue]) -> Void) async {
+    func mutateState(_ change: (inout [String: JSONValue]) -> Void) async {
         if let fresh = try? await client.cookbookStateJSON() { state = fresh }
         var st = state.objectValue ?? [:]
         change(&st)

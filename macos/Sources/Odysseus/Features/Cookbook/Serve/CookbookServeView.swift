@@ -8,6 +8,7 @@ import SwiftUI
 struct CookbookServeView: View {
     @Environment(ThemeStore.self) private var theme
     let model: AppModel
+    @Binding var handoff: CookbookHandoff.Envelope?
     @State private var serve: CookbookServeModel?
 
     var body: some View {
@@ -19,8 +20,16 @@ struct CookbookServeView: View {
                 let s = CookbookServeModel(client: model.client)
                 serve = s
                 await s.load()
+                consumeHandoff()
             }
         }
+        .onChange(of: handoff?.id) { consumeHandoff() }
+    }
+
+    private func consumeHandoff() {
+        guard let serve, let env = handoff, env.request.opensServe else { return }
+        handoff = nil
+        Task { await serve.handle(env.request) }
     }
 }
 
@@ -100,8 +109,12 @@ private struct ServeScreen: View {
                 if serve.stopping.contains(t.sessionId) {
                     ProgressView().controlSize(.small)
                 } else if alive {
+                    OdyButton("Edit") { Task { await serve.handle(.edit(sessionId: t.sessionId)) } }
+                        .help("Edit & relaunch with changed settings")
                     OdyButton("Stop") { Task { await serve.stop(t) } }
                 } else {
+                    OdyButton("Edit") { Task { await serve.handle(.edit(sessionId: t.sessionId)) } }
+                        .help("Edit & relaunch with changed settings")
                     OdyIconButton(symbol: "xmark", label: "Dismiss \(t.name)") { Task { await serve.remove(t) } }
                 }
             }

@@ -20,23 +20,35 @@ struct CompareView: View {
 
     var body: some View {
         FeatureScreen(Feature.compare.title, symbol: Feature.compare.symbol) { toolbar } content: {
-            VStack(spacing: 0) {
-                statusBar
-                if showSelector || run.panes.isEmpty {
-                    CompareModelSelector(model: model, selection: $selection)
-                        .frame(maxHeight: run.panes.isEmpty ? .infinity : 280)
-                    Rectangle().fill(theme.palette.tint(8)).frame(height: 1)
+            // A side column, not `.inspector`: the inspector adds a window toolbar band that
+            // pushed this screen's header ~32pt below every other screen (PARITY.md defect 1).
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    statusBar
+                    if showSelector || run.panes.isEmpty {
+                        CompareModelSelector(model: model, selection: $selection, mode: run.mode, providers: run.providers,
+                                             maxRowsHeight: run.panes.isEmpty ? .infinity : 280)
+                            .frame(maxHeight: run.panes.isEmpty ? .infinity : nil, alignment: .top)
+                        Rectangle().fill(theme.palette.tint(8)).frame(height: 1)
+                    }
+                    if !run.panes.isEmpty {
+                        ComparePaneGrid(run: run, remove: { id in selection.removeAll { $0.id == id } }, swap: swap)
+                        voteBar
+                    }
+                    composer.padding(.horizontal, 16).padding(.vertical, 10)
                 }
-                if !run.panes.isEmpty {
-                    ComparePaneGrid(run: run) { id in selection.removeAll { $0.id == id } }
-                    voteBar
+                if showScoreboard {
+                    Rectangle().fill(theme.palette.border).frame(width: 1)
+                    CompareScoreboardView(model: model).frame(width: 340)
+                        .transition(.move(edge: .trailing))
                 }
-                composer.padding(.horizontal, 16).padding(.vertical, 10)
             }
         }
-        .inspector(isPresented: $showScoreboard) {
-            CompareScoreboardView(model: model).inspectorColumnWidth(min: 260, ideal: 340, max: 520)
+        .task {
+            run.providers = (try? await model.client.searchProviders()) ?? []
+            fillProviders()
         }
+        .onChange(of: run.mode) { fillProviders() }
         .onChange(of: selection, initial: true) {
             run.endpoints = model.endpoints
             run.sync(selection)
@@ -55,6 +67,7 @@ struct CompareView: View {
                 Picker("Mode", selection: $run.mode) {
                     Text("Chat").tag(CompareMode.chat)
                     Text("Agent").tag(CompareMode.agent)
+                    Text("Search").tag(CompareMode.search)
                     Text("Research").tag(CompareMode.research)
                 }
                 Picker("Idle timeout", selection: $run.timeout) {
@@ -67,6 +80,12 @@ struct CompareView: View {
             .accessibilityLabel("Compare mode and timeout")
             .padding(.trailing, 6)
 
+            if run.mode == .chat {
+                OdyIconButton(symbol: "globe", label: run.preSearch ? "Web pre-search on" : "Web pre-search off",
+                              tinted: run.preSearch) { run.preSearch.toggle() }
+                    .help("Search the web once and give every model the results")
+                    .disabled(busy)
+            }
             OdyIconButton(symbol: run.blind ? "eye.slash" : "eye", label: run.blind ? "Blind A/B on" : "Blind A/B off",
                           tinted: run.blind) { run.blind.toggle() }
                 .disabled(busy)
@@ -94,16 +113,18 @@ struct CompareView: View {
             .disabled(run.panes.isEmpty)
             OdyIconButton(symbol: "slider.horizontal.3", label: showSelector ? "Hide models" : "Choose models",
                           tinted: showSelector) { withAnimation(Motion.fast) { showSelector.toggle() } }
-            OdyIconButton(symbol: "trophy", label: "Scoreboard", tinted: showScoreboard) { showScoreboard.toggle() }
+            OdyIconButton(symbol: "trophy", label: "Scoreboard", tinted: showScoreboard) {
+                withAnimation(Motion.fast) { showScoreboard.toggle() }
+            }
         }
     }
 
     /// Web .compare-header-label plus the toast line.
     private var statusBar: some View {
         let p = theme.palette
-        let what = ["chat": "models", "agent": "agents", "research": "research models"][run.mode.rawValue] ?? "models"
+        let what = ["chat": "models", "agent": "agents", "search": "search providers", "research": "research models"][run.mode.rawValue] ?? "models"
         return HStack(spacing: 8) {
-            Text("Comparing \(run.panes.count) \(what)\(run.blind ? " (blind)" : "") · \(run.parallel ? "parallel" : "sequential") · \(run.timeout)s timeout")
+            Text("Comparing \(run.panes.count) \(what)\(run.blind ? " (blind)" : "") · \(run.parallel ? "parallel" : "sequential") · \(run.timeout)s timeout\(run.mode == .chat && run.preSearch ? " · web pre-search" : "")")
                 .lineLimit(1)
             Spacer()
             if let notice = run.notice {
@@ -120,7 +141,7 @@ struct CompareView: View {
     private var voteBar: some View {
         let canVote = !run.lastPrompt.isEmpty && run.verdict == nil
         return HStack(spacing: 8) {
-            OdyButton("Score") { showScoreboard = true }
+            OdyButton("Score") { withAnimation(Motion.fast) { showScoreboard = true } }
             OdyButton("Tie") { run.vote(nil) }.disabled(!canVote).opacity(canVote ? 1 : 0.4)
             if run.namesHidden {
                 OdyButton("Reveal") { withAnimation(Motion.fast) { run.reveal() } }
@@ -135,9 +156,60 @@ struct CompareView: View {
     // MARK: Composer (web: .chat-input-bar during compare)
 
     private var composer: some View {
-        let p = theme.palette
         let canSend = !run.panes.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            if let expected = run.expected { expectedChip(expected) }
+            composerField(canSend: canSend)
+        }
+        .frame(maxWidth: 800)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Web "Expected: X ×" chip; stays across rounds until dismissed (index.js _showExpectedAnswer).
+    private func expectedChip(_ expected: String) -> some View {
+        let p = theme.palette
+        return HStack(spacing: 6) {
+            Text("Expected: \(expected)").font(.ody(10)).lineLimit(1)
+            Button { run.expected = nil } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                .buttonStyle(.plain).accessibilityLabel("Clear expected answer")
+        }
+        .foregroundStyle(p.accent)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(p.accent.opacity(0.1), in: .capsule)
+        .help("Finished panes are graded ✓/✗ against this answer")
+    }
+
+    /// Preset benchmark prompts for the current type (index.js:1220-1395); hidden while typing.
+    private var evalMenu: some View {
+        let list = CompareEval.prompts(for: run.mode)
+        let groups = list.reduce(into: [(String, [CompareEvalPrompt])]()) { out, p in
+            if let i = out.firstIndex(where: { $0.0 == p.group }) { out[i].1.append(p) } else { out.append((p.group, [p])) }
+        }
+        return Menu {
+            ForEach(groups, id: \.0) { group, items in
+                Section(group) {
+                    ForEach(items) { item in
+                        Button(item.label + (item.answer == nil ? "" : " ✓")) {
+                            prompt = item.prompt
+                            run.expected = item.answer
+                            focused = true
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "list.bullet.clipboard").font(.system(size: 13)).foregroundStyle(theme.palette.muted)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .padding(.bottom, 6)
+        .help(["agent": "Agent prompts", "search": "Search prompts", "research": "Research prompts"][run.mode.rawValue] ?? "Chat prompts")
+        .accessibilityLabel("Eval prompts")
+    }
+
+    private func composerField(canSend: Bool) -> some View {
+        let p = theme.palette
         return HStack(alignment: .bottom, spacing: 10) {
+            if prompt.isEmpty { evalMenu }
             TextField(run.panes.isEmpty ? "Choose models to compare…" : "Enter prompt for all models…",
                       text: $prompt, axis: .vertical)
                 .textFieldStyle(.plain).font(.ody(13)).lineLimit(1...8)
@@ -158,9 +230,20 @@ struct CompareView: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(p.inputBg, in: .rect(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border))
-        .frame(maxWidth: 800)
-        .frame(maxWidth: .infinity)
         .onAppear { focused = true }
+    }
+
+    /// Pane title swap: change that slot only; `sync` restarts its pane on a fresh session.
+    private func swap(_ id: UUID, _ slot: CompareSlot) {
+        guard let j = selection.firstIndex(where: { $0.id == id }) else { return }
+        selection[j] = slot
+    }
+
+    /// Search mode needs a provider on every slot: default to the first configured one.
+    private func fillProviders() {
+        guard run.mode == .search,
+              let first = run.providers.first(where: { $0.available != false }) ?? run.providers.first else { return }
+        for i in selection.indices where selection[i].provider.isEmpty { selection[i].provider = first.id }
     }
 
     private func submit() {
