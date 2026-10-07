@@ -81,6 +81,10 @@ final class NotificationCenterStore {
     func handle(_ event: ServerEvent) {
         for c in subscribers.values { c.yield(event) }
         let sid = event.payload["session_id"]?.stringValue
+        // A run in a chat the sidebar doesn't list yet (agent, task, another client): reload it.
+        if let sid, event.type.hasPrefix("chat_run_"), let model, !model.sessions.contains(where: { $0.id == sid }) {
+            Task { await model.refreshSessions() }
+        }
         switch event.type {
         case "chat_run_started":
             if let sid { running.insert(sid) }

@@ -48,7 +48,7 @@ struct ManageChatsView: View {
                     EmptyState(symbol: "bubble.left.and.bubble.right", title: search.isEmpty ? "No chats" : "No matching chats")
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8, alignment: .top)], spacing: 8) {
                             ForEach(items) { card($0) }
                         }
                     }

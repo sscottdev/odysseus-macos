@@ -16,8 +16,9 @@ final class AppModel {
     private(set) var sessions: [SessionSummary] = []
     var selectedSessionID: String?
     var endpoints: [ModelEndpoint] = []
-    /// Admin feature flags (GET /api/auth/features); `false` hides the feature (app.js:1494).
-    /// Services/AppServices loads them; read with `featureOn(_:)`.
+    /// Admin feature flags (GET /api/auth/features), loaded by Services/AppServices; read with
+    /// `featureOn(_:)`. On the web they end up hiding only what the Appearance toggles don't
+    /// cover (app.js:1494-1518): the composer's Deep Research toggle, and gating Sensitive Blur.
     var features: [String: Bool] = [:]
     /// Bumped by the focus_input shortcut; the composer focuses itself on change.
     var focusComposerTick = 0

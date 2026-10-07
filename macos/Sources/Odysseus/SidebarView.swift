@@ -136,7 +136,7 @@ struct SidebarView: View {
             if vis("sidebar-search") { NavRow(feature: .search, model: model) }
             if vis("email-section") { NavRow(feature: .email, model: model) }
 
-            let tools = Feature.tools.filter { vis($0.visibilityKey) && $0.enabled(model) }
+            let tools = Feature.tools.filter { vis($0.visibilityKey) }
             if vis("tools-section"), !tools.isEmpty {
                 Button { withAnimation(Motion.fast) { toolsOpen.toggle() } } label: {
                     HStack(spacing: 10) {
@@ -179,15 +179,6 @@ struct SidebarView: View {
 }
 
 extension Feature {
-    /// Admin feature flags hide whole areas (app.js:1501-1506): Deep Research and Gallery.
-    @MainActor func enabled(_ model: AppModel) -> Bool {
-        switch self {
-        case .research: model.featureOn("deep_research")
-        case .gallery: model.featureOn("gallery")
-        default: true
-        }
-    }
-
     /// The web's UI_VIS_MAP key for this area's sidebar button.
     var visibilityKey: String {
         switch self {
@@ -213,7 +204,9 @@ struct SidebarRail: View {
             OdyIconButton(symbol: "sidebar.left", label: "Expand sidebar") { SessionsStore.shared.layout = .full }
             OdyIconButton(symbol: "plus", label: "New chat", tinted: true) { model.newChat() }
             ForEach([Feature.search, .email] + Feature.tools) { f in
-                if vis(f.visibilityKey), f.enabled(model), f != .library || model.featureOn("document_editor") {
+                // Admin feature flags don't hide these: app.js:1512-1518 re-applies the Appearance
+                // toggles after the flag pass, so every UI_VIS_MAP entry follows the user's toggle.
+                if vis(f.visibilityKey) {
                     OdyIconButton(symbol: f.symbol, label: f.title, tinted: model.feature == f) { model.feature = f }
                         .overlay(alignment: .topTrailing) { NavBadge.view(for: f).offset(x: 2, y: -2) }
                 }
