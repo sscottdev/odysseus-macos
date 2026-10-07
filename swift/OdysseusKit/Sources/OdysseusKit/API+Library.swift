@@ -22,6 +22,13 @@ public struct LibraryDocument: Decodable, Sendable, Identifiable, Hashable {
     public var updatedAt: String?
     /// Set by `/api/documents/import` when a workbook became one doc per sheet.
     public var importedIds: [String]?
+    /// Session tabs only show active docs (document.js loadSessionDocs).
+    public var isActive: Bool?
+    /// Set when the doc came from an email attachment; drives "Send signed reply".
+    public var sourceEmailUid: String?
+    public var sourceEmailFolder: String?
+    public var sourceEmailAccountId: String?
+    public var sourceEmailMessageId: String?
 
     public init(id: String, title: String? = nil, language: String? = nil, currentContent: String? = nil) {
         self.id = id
