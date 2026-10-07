@@ -19,6 +19,11 @@ final class VoiceInput {
 
     func start() async {
         error = nil
+        // TCC aborts the process on a request without a usage string; a bare
+        // swift-build binary has no Info.plist, so it can't ask at all.
+        guard Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
+            error = "Dictation needs the packaged app (scripts/macos/build-app.sh)."; return
+        }
         let auth = await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) } }
         guard auth == .authorized else { error = "Speech recognition access denied. Check System Settings › Privacy."; return }
         guard await AVCaptureDevice.requestAccess(for: .audio) else { error = "Microphone access denied. Check System Settings › Privacy."; return }
