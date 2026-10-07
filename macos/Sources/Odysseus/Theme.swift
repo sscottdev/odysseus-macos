@@ -225,9 +225,14 @@ final class ThemeStore {
         if let data = try? JSONEncoder().encode(customThemes) { UserDefaults.standard.set(data, forKey: Self.customKey) }
     }
 
+    /// Re-resolve once custom fonts have registered (CustomFonts.load).
+    func fontsChanged() { resolve() }
+
     private func resolve() {
         OdyFont.choice = saved.options.font
-        OdyFont.scale = uiScale * (saved.options.density == .compact ? 13.0 / 14 : 1)
+        OdyFont.customFamily = saved.options.customFont.flatMap { CustomFonts.shared.families[$0] }
+        // style.css density root font-size: compact 13px, comfortable 14px, spacious 16px.
+        OdyFont.scale = uiScale * [.compact: 13.0 / 14, .comfortable: 1, .spacious: 16.0 / 14][saved.options.density]!
         palette = Palette(colors: saved.colors, options: saved.options, uiScale: uiScale)
     }
 }
@@ -239,6 +244,8 @@ enum OdyFont {
     /// on the main actor; read by `Font.ody` while views render.
     nonisolated(unsafe) static var choice: ThemeFont = .mono
     nonisolated(unsafe) static var scale: Double = 1
+    /// A registered custom family (Theme → Font); wins over `choice`.
+    nonisolated(unsafe) static var customFamily: String?
 
     /// Registers the web app's bundled fonts (Fira Code, Inter, OpenDyslexic).
     /// CoreText reads .woff2 directly, so the files in static/fonts are used as they are.
@@ -262,6 +269,7 @@ extension Font {
     /// scaled by density and the UI text size. Sizes follow the web's dense scale (9–14px).
     static func ody(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         let s = size * OdyFont.scale
+        if let family = OdyFont.customFamily { return .custom(family, size: s).weight(weight) }
         return switch OdyFont.choice {
         case .mono: .custom("Fira Code", size: s).weight(weight)
         case .sans: .system(size: s, weight: weight)

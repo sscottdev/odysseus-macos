@@ -20,6 +20,7 @@ struct MainView: View {
                 SidebarView(model: model)
                     .frame(width: store.width)
                     .background(p.panel)
+                    .themeZone(["panel", "sidebarBg", "border"])
                     .overlay(alignment: .trailing) { resizeHandle }
             case .mini:
                 SidebarRail(model: model)
@@ -49,8 +50,18 @@ struct MainView: View {
             Task { await store.purgeIncognito(keeping: new, model: model) }
             NotificationCenterStore.shared.markRead(new)
         }
-        .onChange(of: model.feature) { old, _ in
-            if old == .settings { Task { await Shortcuts.shared.load(model.client) } }
+        .onChange(of: model.feature, initial: true) { old, new in
+            AppServices.shared.seen(new)
+            if old == .settings, new != .settings {
+                Task {
+                    await Shortcuts.shared.load(model.client)
+                    await AppServices.shared.refreshFeatures()
+                }
+            }
+        }
+        .onChange(of: model.selectedSessionID) { _, new in
+            // A fresh chat starts on the default model (sessions.js `_getPreferredDefaultChat`).
+            if new == nil { Task { await model.applyDefaultChatModel() } }
         }
         .sheet(isPresented: Binding(get: { Shortcuts.shared.showSheet }, set: { Shortcuts.shared.showSheet = $0 })) {
             ShortcutsSheet()
@@ -60,6 +71,11 @@ struct MainView: View {
         }
         .task {
             NotificationCenterStore.shared.start(model: model)
+            AppServices.shared.start(model: model)
+            Task {
+                await CustomFonts.shared.load(model.client)
+                theme.fontsChanged()
+            }
             Onboarding.shared.showIfFirstRun()
             await Shortcuts.shared.load(model.client)
         }
@@ -188,8 +204,11 @@ struct SidebarRail: View {
             OdyIconButton(symbol: "sidebar.left", label: "Expand sidebar") { SessionsStore.shared.layout = .full }
             OdyIconButton(symbol: "plus", label: "New chat", tinted: true) { model.newChat() }
             ForEach([Feature.search, .email] + Feature.tools) { f in
+                // Admin feature flags don't hide these: app.js:1512-1518 re-applies the Appearance
+                // toggles after the flag pass, so every UI_VIS_MAP entry follows the user's toggle.
                 if vis(f.visibilityKey) {
                     OdyIconButton(symbol: f.symbol, label: f.title, tinted: model.feature == f) { model.feature = f }
+                        .overlay(alignment: .topTrailing) { NavBadge.view(for: f).offset(x: 2, y: -2) }
                 }
             }
             Spacer()
@@ -216,10 +235,13 @@ struct NavRow: View {
         self.action = action
     }
 
+    var feature: Feature?
+
     init(feature: Feature, model: AppModel) {
         self.init(title: feature.title, symbol: feature.symbol, selected: model.feature == feature) {
             model.feature = feature
         }
+        self.feature = feature
     }
 
     var body: some View {
@@ -230,8 +252,9 @@ struct NavRow: View {
                     .frame(width: 16)
                 Text(title).font(.ody(11, .medium))
                 Spacer()
+                if let feature { NavBadge.view(for: feature) }
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
+            .padding(.horizontal, 10).padding(.vertical, 7 * p.spacing)
             .background(selected ? p.tint(10) : (hover ? p.tint(6) : .clear), in: .rect(cornerRadius: 6))
             .contentShape(.rect)
         }
@@ -264,5 +287,66 @@ struct UserFooter: View {
             }
         }
         .padding(.horizontal, 18).padding(.vertical, 14)
+    }
+}
+
+/// Sidebar badges from AppServices (web: #email-unread-dot, .cal-badge, .tool-notes-dot,
+/// #cookbook-notif-dot, .research-sb-running / .research-badge, .task-*-pending).
+struct NavBadge: View {
+    @Environment(ThemeStore.self) private var theme
+    enum Kind: Equatable { case dot(AppServices.Level), ok, error, count(Int), running(String) }
+    let kind: Kind
+    let help: String
+
+    @MainActor static func kind(for f: Feature) -> (Kind, String)? {
+        let s = AppServices.shared
+        switch f {
+        case .email: return s.email.map { (.dot($0), "New email") }
+        case .calendar: return s.eventsToday > 0 ? (.dot(.normal), "\(s.eventsToday) event\(s.eventsToday == 1 ? "" : "s") today") : nil
+        case .notes: return s.notesFired > 0 ? (.count(s.notesFired), "\(s.notesFired) reminder\(s.notesFired == 1 ? "" : "s") due") : nil
+        case .cookbook:
+            switch s.cookbook {
+            case .none: return nil
+            case .active: return (.ok, "Cookbook activity")
+            case .error: return (.error, "A Cookbook task failed")
+            }
+        case .research:
+            if s.researchRunning > 0 { return (.running(s.researchRound.map { "R\($0)" } ?? ""), "\(s.researchRunning) research running") }
+            return s.researchDone ? (.dot(.normal), "Research finished") : nil
+        case .tasks:
+            switch s.tasks {
+            case .none: return nil
+            case .active: return (.ok, "A task finished")
+            case .error: return (.error, "A task failed")
+            }
+        default: return nil
+        }
+    }
+
+    @MainActor @ViewBuilder static func view(for f: Feature) -> some View {
+        if let k = kind(for: f) { NavBadge(kind: k.0, help: k.1) }
+    }
+
+    var body: some View {
+        let p = theme.palette
+        Group {
+            switch kind {
+            case let .dot(level):
+                Circle().fill(level == .alert ? Color.red : level == .warn ? Color.orange : p.accent).frame(width: 6, height: 6)
+            case .ok: Circle().fill(Color.green).frame(width: 6, height: 6)
+            case .error: Circle().fill(Color.red).frame(width: 6, height: 6)
+            case let .count(n):
+                Text(n > 99 ? "99+" : "\(n)").font(.ody(9, .bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 4).frame(minWidth: 14, minHeight: 14)
+                    .background(Color.red, in: .capsule)
+            case let .running(label):
+                HStack(spacing: 3) {
+                    if !label.isEmpty { Text(label).font(.ody(9, .semibold)).foregroundStyle(p.muted) }
+                    Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(p.accent).symbolEffect(.pulse)
+                }
+            }
+        }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }

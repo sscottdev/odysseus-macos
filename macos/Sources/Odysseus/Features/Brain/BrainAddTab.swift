@@ -44,6 +44,7 @@ struct BrainAddTab: View {
                         OdyButton("Add", action: addMemory)
                     }
                 }
+                MemoryTransferCard(store: store)
                 OdyPanel {
                     BrainCardHeader(title: "Add Skill", symbol: "wand.and.stars")
                     BrainDesc("Import a skill from GitHub or skills.sh (folder with SKILL.md and optional templates).")

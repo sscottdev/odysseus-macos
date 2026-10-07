@@ -16,6 +16,14 @@ final class AppModel {
     private(set) var sessions: [SessionSummary] = []
     var selectedSessionID: String?
     var endpoints: [ModelEndpoint] = []
+    /// Admin feature flags (GET /api/auth/features), loaded by Services/AppServices; read with
+    /// `featureOn(_:)`. On the web they end up hiding only what the Appearance toggles don't
+    /// cover (app.js:1494-1518): the composer's Deep Research toggle, and gating Sensitive Blur.
+    var features: [String: Bool] = [:]
+    /// Bumped by the focus_input shortcut; the composer focuses itself on change.
+    var focusComposerTick = 0
+    /// Bumped by the tts shortcut; the chat plays or stops read-aloud of the last reply.
+    var ttsToggleTick = 0
 
     // MARK: Chat state (Features/Chat/AppModel+Chat.swift drives it)
 
@@ -78,6 +86,19 @@ final class AppModel {
         } catch { authError = Self.describe(error) }
     }
 
+    /// login.html sign-up: create the account (never an admin), then sign in with it.
+    @discardableResult
+    func signup(username: String, password: String) async -> Bool {
+        authError = nil
+        do {
+            try await client.signup(username: username, password: password)
+        } catch {
+            authError = Self.describe(error)
+            return false
+        }
+        return await login(username: username, password: password, totp: nil)
+    }
+
     /// Returns true when the server asks for a 2FA code.
     @discardableResult
     func login(username: String, password: String, totp: String?) async -> Bool {
@@ -100,11 +121,31 @@ final class AppModel {
         phase = .ready
         await refreshSessions()
         endpoints = (try? await client.models()) ?? []
-        if model == nil, let ep = endpoints.first(where: { !$0.models.isEmpty && $0.offline != true }) {
-            model = (ep, ep.models[0])
-        }
+        if model == nil { await applyDefaultChatModel() }
         preset = try? await client.customPreset()
     }
+
+    /// Settings → AI Defaults' model for new chats (GET /api/default-chat, as chat.js:1395
+    /// does), else the first online endpoint.
+    func applyDefaultChatModel() async {
+        let dc = try? await client.defaultChat()
+        if let pick = Self.defaultModel(dc, in: endpoints) { model = pick }
+    }
+
+    nonisolated static func defaultModel(_ dc: DefaultChat?, in endpoints: [ModelEndpoint]) -> (endpoint: ModelEndpoint, name: String)? {
+        let name = dc?.model ?? ""
+        if !name.isEmpty, let ep = endpoints.first(where: { $0.endpointId == dc?.endpointId && ($0.models + ($0.modelsExtra ?? [])).contains(name) })
+            ?? endpoints.first(where: { $0.models.contains(name) }) {
+            return (ep, name)
+        }
+        if let id = dc?.endpointId, let ep = endpoints.first(where: { $0.endpointId == id && !$0.models.isEmpty }) {
+            return (ep, ep.models[0])
+        }
+        return endpoints.first(where: { !$0.models.isEmpty && $0.offline != true }).map { ($0, $0.models[0]) }
+    }
+
+    /// Admin feature flag; unknown keys count as on.
+    func featureOn(_ key: String) -> Bool { features[key] != false }
 
     // MARK: Sessions
 

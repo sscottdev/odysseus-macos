@@ -10,6 +10,8 @@ struct SessionListView: View {
     @State private var prompt: Prompt?
     @State private var text = ""
     @State private var confirmDelete: (title: String, ids: [String])?
+    @State private var manage = false
+    @FocusState private var listFocused: Bool
 
     init(model: AppModel) { self.model = model }
 
@@ -41,11 +43,27 @@ struct SessionListView: View {
         VStack(spacing: 0) {
             header(collapsed: collapsed)
             if !collapsed {
-                ScrollView {
-                    LazyVStack(spacing: 1) {
-                        if store.sort == .group { grouped } else { flat }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 1) {
+                            if store.sort == .group { grouped } else { flat }
+                        }
+                        .padding(.horizontal, 8).padding(.bottom, 6)
                     }
-                    .padding(.horizontal, 8).padding(.bottom, 6)
+                    // sessions.js `_onSessionListKeydown`: ↑/↓ open the previous/next chat,
+                    // Return opens, Delete/Backspace deletes after confirming.
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($listFocused)
+                    .onKeyPress(.upArrow) { step(-1, proxy) }
+                    .onKeyPress(.downArrow) { step(1, proxy) }
+                    .onKeyPress(.return) {
+                        guard let id = model.selectedSessionID else { return .ignored }
+                        Task { await model.open(id) }
+                        return .handled
+                    }
+                    .onKeyPress(.delete) { deleteSelected() }
+                    .onKeyPress(.deleteForward) { deleteSelected() }
                 }
                 if store.selecting { bulkBar }
             } else {
@@ -58,6 +76,7 @@ struct SessionListView: View {
             Button(confirmTitle(p)) { submit(p) }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(isPresented: $manage) { ManageChatsView(model: model) }
         .confirmationDialog(confirmDelete?.title ?? "", isPresented: Binding(get: { confirmDelete != nil },
                                                                               set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete", role: .destructive) {
@@ -100,6 +119,7 @@ struct SessionListView: View {
                 store.selecting.toggle()
                 store.selection = []
             }
+            OdyIconButton(symbol: "rectangle.stack", label: "Manage chats") { manage = true }
             OdyIconButton(symbol: "archivebox", label: "Archived chats") { store.showArchive = true }
         }
         .padding(.leading, 16).padding(.trailing, 8).padding(.top, 10).padding(.bottom, 2)
@@ -205,9 +225,11 @@ struct SessionListView: View {
             if store.selecting {
                 store.selection.formSymmetricDifference([s.id])
             } else {
+                listFocused = true
                 Task { await model.open(s.id) }
             }
         }
+        .id(s.id)
         .draggable("session:\(s.id)")
         .dropDestination(for: String.self) { items, _ in
             guard let item = items.first, item.hasPrefix("session:") else { return false }
@@ -275,6 +297,47 @@ struct SessionListView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 6)
         .background(p.tint(5))
+    }
+
+    // MARK: Keyboard
+
+    /// The rows in the order they are drawn (collapsed folders and date buckets skipped).
+    private var displayOrder: [String] {
+        func open(_ items: [SessionSummary]) -> [SessionSummary] {
+            Self.bucketed(items).filter { !store.isBucketCollapsed($0.label) }.flatMap(\.items)
+        }
+        if store.sort == .group {
+            let g = SessionsStore.grouped(visible, folderOrder: store.folderOrder)
+            let inFolders = g.folders.filter { store.isFolderOpen($0.name) }.flatMap { f in
+                open(capped(f.sessions, limit: SessionsStore.folderMaxVisible, expanded: store.expandedFolders.contains(f.name)))
+            }
+            let unfiledOpen = g.folders.isEmpty || store.isFolderOpen(SessionsStore.unsorted)
+            return (inFolders + (unfiledOpen ? open(capped(g.unfiled, limit: SessionsStore.maxVisible, expanded: store.showAll)) : [])).map(\.id)
+        }
+        let shown = capped(SessionsStore.flat(visible, sort: store.sort), limit: SessionsStore.maxVisible, expanded: store.showAll)
+        let favs = store.isBucketCollapsed("Favorites") ? [] : shown.filter { $0.isImportant == true }
+        return (favs + open(shown.filter { $0.isImportant != true })).map(\.id)
+    }
+
+    private func step(_ delta: Int, _ proxy: ScrollViewProxy) -> KeyPress.Result {
+        let ids = displayOrder
+        guard !ids.isEmpty else { return .ignored }
+        let next: String
+        if let current = model.selectedSessionID, let i = ids.firstIndex(of: current) {
+            next = ids[max(0, min(ids.count - 1, i + delta))]  // stops at the ends, like the web
+            if next == current { return .handled }
+        } else {
+            next = delta > 0 ? ids[0] : ids[ids.count - 1]
+        }
+        proxy.scrollTo(next)
+        Task { await model.open(next) }
+        return .handled
+    }
+
+    private func deleteSelected() -> KeyPress.Result {
+        guard let s = model.selectedSession else { return .ignored }
+        if s.isImportant == true { Toast.show("Unfavorite before deleting") } else { confirmDelete = ("Delete this chat?", [s.id]) }
+        return .handled
     }
 
     // MARK: Helpers
@@ -384,7 +447,7 @@ struct SessionRow: View {
 
     var body: some View {
         let p = theme.palette
-        let title = session.name?.isEmpty == false ? session.name! : "New chat"
+        let title = Self.displayName(session)
         let when = SessionsStore.relative(SessionsStore.activity(session))
         Button(action: action) {
             HStack(spacing: 6) {
@@ -392,9 +455,7 @@ struct SessionRow: View {
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 11)).foregroundStyle(checked ? p.accent : p.muted)
                 }
-                if session.isImportant == true {
-                    Image(systemName: "star.fill").font(.system(size: 8)).foregroundStyle(p.accent)
-                }
+                Self.typeIcon(session, p)
                 Text(title)
                     .font(.ody(11))
                     .lineLimit(1)
@@ -409,7 +470,7 @@ struct SessionRow: View {
                     Text(when).font(.ody(9)).foregroundStyle(p.muted)
                 }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 10).padding(.vertical, 6 * p.spacing)
             .background(selected || checked ? p.tint(10) : (hover ? p.tint(5) : .clear), in: .rect(cornerRadius: 6))
             .contentShape(.rect)
         }
@@ -418,5 +479,47 @@ struct SessionRow: View {
         .help([session.model?.split(separator: "/").last.map(String.init), title].compactMap { $0 }.joined(separator: " · "))
         .accessibilityLabel("\(title)\(session.isImportant == true ? ", favorite" : "")\(when.isEmpty ? "" : when == "now" ? ", just now" : ", \(when) ago")")
         .accessibilityAddTraits(selected || checked ? .isSelected : [])
+    }
+}
+
+extension SessionRow {
+    /// sessions.js `createSessionItem`: the first matching marker wins; a favourite shows a bookmark.
+    enum Kind: Equatable { case favorite, group, fork, documents, images, agent, research, chat }
+
+    static func kind(_ s: SessionSummary) -> Kind {
+        let name = s.name ?? ""
+        if s.isImportant == true { return .favorite }
+        if name.hasPrefix("[GRP]") { return .group }
+        if name.hasPrefix("Fork:") || name.hasPrefix("\u{2ADD}") { return .fork }
+        if s.hasDocuments == true { return .documents }
+        if s.hasImages == true { return .images }
+        if s.mode == "agent" { return .agent }
+        if s.mode == "research" { return .research }
+        return .chat
+    }
+
+    /// The title without the [GRP] / Fork: / ⫝ markers the icon already shows.
+    static func displayName(_ s: SessionSummary) -> String {
+        var name = (s.name ?? "").trimmingCharacters(in: .whitespaces)
+        for prefix in ["[GRP]", "Fork:", "\u{2ADD}"] where name.hasPrefix(prefix) {
+            name = String(name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return name.isEmpty ? "New chat" : name
+    }
+
+    @ViewBuilder static func typeIcon(_ session: SessionSummary, _ p: Palette) -> some View {
+        let kind = Self.kind(session)
+        Group {
+            switch kind {
+            case .fork: Text("\u{2ADD}").font(.system(size: 12))
+            default:
+                Image(systemName: [Kind.favorite: "bookmark.fill", .group: "person.2", .documents: "doc",
+                                   .images: "photo", .agent: "terminal", .research: "plus.magnifyingglass"][kind] ?? "bubble.left")
+                    .font(.system(size: 9.5))
+            }
+        }
+        .foregroundStyle(kind == .favorite ? p.accent : p.muted)
+        .frame(width: 13)
+        .accessibilityHidden(true)
     }
 }

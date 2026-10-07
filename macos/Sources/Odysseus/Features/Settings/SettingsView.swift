@@ -42,7 +42,12 @@ struct SettingsView: View {
             case .addedModels: AddedModelsPane(store: store)
             case .ai: AIDefaultsPane(store: store)
             case .search: SearchSettingsPane(store: store)
-            case .integrations: VStack(alignment: .leading, spacing: 14) { IntegrationsPane(store: store); CompanionPairingView(model: model) }
+            case .integrations:
+                VStack(alignment: .leading, spacing: 14) {
+                    IntegrationsPane(store: store)
+                    if store.isAdmin { VaultCard(store: store) }
+                    CompanionPairingView(model: model)
+                }
             case .email: EmailSettingsPane(store: store)
             case .reminders: RemindersPane(store: store)
             case .appearance: AppearancePane(store: store)

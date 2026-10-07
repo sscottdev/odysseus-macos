@@ -12,7 +12,7 @@ final class Shortcuts {
     /// The help sheet (Help → Keyboard Shortcuts, ⌘/).
     var showSheet = false
 
-    /// Re-read after sign-in and whenever Settings closes (it may have rebound keys).
+    /// Re-read after sign-in and whenever Settings closes; Settings → Shortcuts also pushes edits live.
     func load(_ client: OdysseusClient) async {
         var kb = ShortcutsPane.defaults
         if case let .object(saved)? = try? await client.appSettings()["keybinds"] {
@@ -21,10 +21,18 @@ final class Shortcuts {
         keybinds = kb
     }
 
-    /// Native fixed keys where macOS has a convention; the rest follow the keybinds.
+    func apply(_ kb: [String: String]) { keybinds = ShortcutsPane.defaults.merging(kb) { $1 } }
+
+    /// macOS conventions used while an action still has its web default (⌃⌥N, Esc); a rebinding wins.
     static let native: [String: String] = ["new_session": "ctrl+n", "settings": "ctrl+,", "cancel": "ctrl+."]
 
-    func combo(_ action: String) -> String { Self.native[action] ?? keybinds[action] ?? "" }
+    func combo(_ action: String) -> String { Self.combo(action, keybinds: keybinds) }
+
+    static func combo(_ action: String, keybinds: [String: String]) -> String {
+        let bound = keybinds[action] ?? ""
+        if let mac = native[action], bound == ShortcutsPane.defaults[action] { return mac }
+        return bound
+    }
 
     func shortcut(_ action: String) -> KeyboardShortcut? { Self.shortcut(combo(action)) }
 
@@ -135,12 +143,20 @@ struct OdysseusCommands: Commands {
             Button("Delete Chat…") { deleteCurrent() }
                 .shortcut(keys.shortcut("delete_session")).disabled(current == nil)
             Divider()
+            Button("Focus Chat Input") {
+                go(.chat)
+                model.focusComposerTick += 1
+            }
+            .shortcut(keys.shortcut("focus_input"))
+            Button("Read Aloud / Stop") { model.ttsToggleTick += 1 }
+                .shortcut(keys.shortcut("tts")).disabled(model.feature != .chat)
             Button("Stop Generating") { model.stopStreaming() }
                 .shortcut(keys.shortcut("cancel")).disabled(!model.isStreaming)
         }
         CommandGroup(replacing: .help) {
+            // ⌘? (the macOS help key) so ⌘/ stays free for focus_input.
             Button("Keyboard Shortcuts") { MainWindow.show(); Shortcuts.shared.showSheet = true }
-                .keyboardShortcut("/", modifiers: .command)
+                .keyboardShortcut("/", modifiers: [.command, .shift])
             Button("Welcome Tour") { MainWindow.show(); Onboarding.shared.show() }
         }
     }

@@ -46,6 +46,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var createdAt: String?
     public var updatedAt: String?
     public var lastMessageAt: String?
+    public var hasDocuments: Bool?
+    public var hasImages: Bool?
 }
 
 /// GET /api/history/{sid} (routes/history/history_routes.py:144).
