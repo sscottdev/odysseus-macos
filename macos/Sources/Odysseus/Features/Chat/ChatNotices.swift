@@ -4,8 +4,33 @@ import SwiftUI
 
 /// How far from the bottom still counts as "following" the stream; past it the
 /// transcript stops auto-scrolling and the ▼ button shows (ui.js:477-481).
-enum ChatScroll {
+@MainActor @Observable
+final class ChatScroll {
     static let nearBottom: CGFloat = 300
+    var atBottom = true
+}
+
+/// ▼ shown once the reader is away from the bottom (index.html #scroll-bottom-btn).
+struct ScrollToBottomButton: View {
+    @Environment(ThemeStore.self) private var theme
+    let scroll: ChatScroll
+    let streaming: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let p = theme.palette
+        if !scroll.atBottom {
+            Button(action: action) {
+                Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(streaming ? p.accent : p.fg)
+                    .frame(width: 30, height: 30)
+                    .background(p.panel, in: Circle())
+                    .overlay(Circle().stroke(p.border))
+            }
+            .buttonStyle(.plain).padding(16)
+            .help("Scroll to bottom").accessibilityLabel("Scroll to bottom")
+        }
+    }
 }
 
 /// A status line in a reply. Labelled kinds are the web's tinted banners

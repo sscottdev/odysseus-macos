@@ -6,7 +6,8 @@ struct ChatView: View {
     @Environment(ThemeStore.self) private var theme
     let model: AppModel
     @State private var dropping = false
-    @State private var atBottom = true
+    /// Read only in callbacks and the ▼ button, so a flip doesn't re-render the transcript.
+    @State private var scroll = ChatScroll()
     @AppStorage(UIVisibility.key) private var visData = Data()
 
     var body: some View {
@@ -42,40 +43,35 @@ struct ChatView: View {
                             }
                             Color.clear.frame(height: 1).id("bottom")
                         }
+                        // The last 300pt of the transcript: while any of it is on screen the reader
+                        // is "at the bottom" (chat.js isNearBottom). Visibility, not geometry, so
+                        // a reply growing off screen doesn't re-run layout.
+                        .background(alignment: .bottom) {
+                            Color.clear.frame(height: ChatScroll.nearBottom)
+                                .onScrollVisibilityChange(threshold: 0.001) { visible in
+                                    if scroll.atBottom != visible { scroll.atBottom = visible }
+                                }
+                        }
                         .frame(maxWidth: fullWidth ? .infinity : 860)
                         .padding(.horizontal, fullWidth ? 12 : 24).padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
                     }
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .environment(\.chatLook, ChatLook(vis))
-                    // Follow the stream only while the reader is at the bottom (chat.js isNearBottom).
-                    .onScrollGeometryChange(for: Bool.self) { g in
-                        g.contentOffset.y + g.containerSize.height >= g.contentSize.height - ChatScroll.nearBottom
-                    } action: { _, near in atBottom = near }
                     .onChange(of: model.messages.last?.text.count) {
-                        if model.isStreaming, atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if model.isStreaming, scroll.atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                     .onChange(of: model.messages.count) { old, new in
                         // Your own new turn always scrolls; a page of older history never does.
-                        if atBottom || (new > old && model.messages.last?.role == .assistant && model.isStreaming) {
+                        if scroll.atBottom || (new > old && model.messages.last?.role == .assistant && model.isStreaming) {
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if !atBottom {
-                            Button { withAnimation(Motion.fast) { proxy.scrollTo("bottom", anchor: .bottom) } } label: {
-                                Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(model.isStreaming ? p.accent : p.fg)
-                                    .frame(width: 30, height: 30)
-                                    .background(p.panel, in: Circle())
-                                    .overlay(Circle().stroke(p.border))
-                            }
-                            .buttonStyle(.plain).padding(16)
-                            .help("Scroll to bottom").accessibilityLabel("Scroll to bottom")
-                            .transition(.opacity)
+                        ScrollToBottomButton(scroll: scroll, streaming: model.isStreaming) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }
-                    .animation(Motion.fast, value: atBottom)
                 }
             }
 

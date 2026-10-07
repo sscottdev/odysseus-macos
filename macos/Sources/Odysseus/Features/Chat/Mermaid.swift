@@ -65,6 +65,7 @@ struct Flowchart: Equatable {
             default: label = strip(t.hasPrefix("[[") || t.hasPrefix("[(") ? 2 : 1)
             }
         }
+        label = label.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: .regularExpression)
         if let i = nodes.firstIndex(where: { $0.id == id }) {
             if shapeText != nil { nodes[i] = Node(id: id, label: label, shape: shape) }
         } else {
@@ -99,61 +100,99 @@ struct Flowchart: Equatable {
     }
 }
 
+extension Flowchart {
+    /// Node frames from the layers. Sizes come from the label (monospaced 11pt), so the
+    /// drawing needs no measuring pass. ponytail: estimated widths; measure if fonts change.
+    func frames() -> (frames: [String: CGRect], size: CGSize) {
+        let charW: CGFloat = 6.8, lineH: CGFloat = 15, gapMain: CGFloat = 46, gapCross: CGFloat = 22
+        var sizes: [String: CGSize] = [:]
+        for n in nodes {
+            let lines = n.label.components(separatedBy: "\n")
+            let w = max(44, CGFloat(lines.map(\.count).max() ?? 1) * charW + (n.shape == .diamond ? 44 : 22))
+            let h = CGFloat(lines.count) * lineH + (n.shape == .diamond ? 28 : 12)
+            sizes[n.id] = CGSize(width: w, height: h)
+        }
+        // Each layer is a row (top-down) or a column (left-right), centred on the widest.
+        let extents = layers.map { layer -> (main: CGFloat, cross: CGFloat) in
+            let s = layer.compactMap { sizes[$0] }
+            return horizontal
+                ? (s.map(\.width).max() ?? 0, s.map(\.height).reduce(0, +) + gapCross * CGFloat(max(0, s.count - 1)))
+                : (s.map(\.height).max() ?? 0, s.map(\.width).reduce(0, +) + gapCross * CGFloat(max(0, s.count - 1)))
+        }
+        let crossMax = extents.map(\.cross).max() ?? 0
+        var frames: [String: CGRect] = [:]
+        var main: CGFloat = 0
+        for (layer, ext) in zip(layers, extents) {
+            var cross = (crossMax - ext.cross) / 2
+            for id in layer {
+                guard let sz = sizes[id] else { continue }
+                frames[id] = horizontal
+                    ? CGRect(x: main + (ext.main - sz.width) / 2, y: cross, width: sz.width, height: sz.height)
+                    : CGRect(x: cross, y: main + (ext.main - sz.height) / 2, width: sz.width, height: sz.height)
+                cross += (horizontal ? sz.height : sz.width) + gapCross
+            }
+            main += ext.main + gapMain
+        }
+        main -= gapMain
+        // Room on the side for loops that bend back.
+        return (frames, horizontal ? CGSize(width: main, height: crossMax + 60) : CGSize(width: crossMax + 70, height: main))
+    }
+}
+
 struct FlowchartView: View {
     @Environment(ThemeStore.self) private var theme
     let chart: Flowchart
 
     var body: some View {
         let p = theme.palette
-        let stack = chart.horizontal ? AnyLayout(HStackLayout(spacing: 40)) : AnyLayout(VStackLayout(spacing: 36))
-        let row = chart.horizontal ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: 20))
-        stack {
-            ForEach(chart.layers, id: \.self) { layer in
-                row {
-                    ForEach(layer, id: \.self) { id in
-                        if let node = chart.nodes.first(where: { $0.id == id }) { box(node) }
-                    }
-                }
+        let (frames, size) = chart.frames()
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(chart.edges.enumerated()), id: \.offset) { _, e in
+                if let a = frames[e.from], let b = frames[e.to] { edge(e, from: a, to: b) }
+            }
+            ForEach(chart.nodes, id: \.id) { n in
+                if let f = frames[n.id] { box(n).frame(width: f.width, height: f.height).position(x: f.midX, y: f.midY) }
             }
         }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
         .padding(12)
-        .backgroundPreferenceValue(NodeBounds.self) { anchors in
-            GeometryReader { geo in
-                ForEach(Array(chart.edges.enumerated()), id: \.offset) { _, e in
-                    if let a = anchors[e.from].map({ geo[$0] }), let b = anchors[e.to].map({ geo[$0] }) {
-                        edge(e, from: a, to: b)
-                    }
-                }
-            }
-        }
         .foregroundStyle(p.fg)
     }
 
-    private func box(_ n: Flowchart.Node) -> some View {
+    @ViewBuilder private func box(_ n: Flowchart.Node) -> some View {
         let p = theme.palette
-        let label = Text(n.label).font(.ody(11)).multilineTextAlignment(.center)
-            .padding(.horizontal, n.shape == .diamond ? 22 : 10).padding(.vertical, n.shape == .diamond ? 14 : 6)
-            .frame(minWidth: 40)
-        return Group {
-            switch n.shape {
-            case .rect: label.background(p.panel, in: .rect(cornerRadius: 3)).overlay(RoundedRectangle(cornerRadius: 3).stroke(p.accent))
-            case .round: label.background(p.panel, in: .rect(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(p.accent))
-            case .circle: label.background(p.panel, in: Capsule()).overlay(Capsule().stroke(p.accent))
-            case .diamond: label.background(Diamond().fill(p.panel)).overlay(Diamond().stroke(p.accent))
-            }
+        let label = Text(n.label).font(.ody(11)).multilineTextAlignment(.center).lineLimit(nil)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        switch n.shape {
+        case .rect: label.background(p.panel, in: .rect(cornerRadius: 3)).overlay(RoundedRectangle(cornerRadius: 3).stroke(p.accent))
+        case .round: label.background(p.panel, in: .rect(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(p.accent))
+        case .circle: label.background(p.panel, in: Capsule()).overlay(Capsule().stroke(p.accent))
+        case .diamond: label.background(Diamond().fill(p.panel)).overlay(Diamond().stroke(p.accent))
         }
-        .anchorPreference(key: NodeBounds.self, value: .bounds) { [n.id: $0] }
     }
 
     private func edge(_ e: Flowchart.Edge, from a: CGRect, to b: CGRect) -> some View {
         let p = theme.palette
-        let start = chart.horizontal ? CGPoint(x: a.maxX, y: a.midY) : CGPoint(x: a.midX, y: a.maxY)
-        let end = chart.horizontal ? CGPoint(x: b.minX, y: b.midY) : CGPoint(x: b.midX, y: b.minY)
-        let angle = atan2(end.y - start.y, end.x - start.x)
+        // A link back up the layers (a loop) bends out to the side instead of crossing the forward edges.
+        let back = chart.horizontal ? b.minX < a.maxX : b.minY < a.maxY
+        var start = chart.horizontal ? CGPoint(x: a.maxX, y: a.midY) : CGPoint(x: a.midX, y: a.maxY)
+        var end = chart.horizontal ? CGPoint(x: b.minX, y: b.midY) : CGPoint(x: b.midX, y: b.minY)
+        var control = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        if back {
+            if chart.horizontal {
+                start = CGPoint(x: a.midX, y: a.maxY); end = CGPoint(x: b.midX, y: b.maxY)
+                control = CGPoint(x: (start.x + end.x) / 2, y: max(a.maxY, b.maxY) + 50)
+            } else {
+                start = CGPoint(x: a.maxX, y: a.midY); end = CGPoint(x: b.maxX, y: b.midY)
+                control = CGPoint(x: max(a.maxX, b.maxX) + 60, y: (start.y + end.y) / 2)
+            }
+        }
+        let angle = atan2(end.y - control.y, end.x - control.x)
+        let mid = CGPoint(x: (start.x + 2 * control.x + end.x) / 4, y: (start.y + 2 * control.y + end.y) / 4)
         return ZStack {
             Path { path in
                 path.move(to: start)
-                path.addLine(to: end)
+                path.addQuadCurve(to: end, control: control)
                 if e.arrow {
                     for side in [-0.45, 0.45] {
                         path.move(to: end)
@@ -165,16 +204,9 @@ struct FlowchartView: View {
             if let label = e.label, !label.isEmpty {
                 Text(label).font(.ody(10)).padding(.horizontal, 4)
                     .background(p.codeBg)
-                    .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+                    .position(mid)
             }
         }
-    }
-}
-
-private struct NodeBounds: PreferenceKey {
-    static let defaultValue: [String: Anchor<CGRect>] = [:]
-    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
-        value.merge(nextValue()) { $1 }
     }
 }
 
