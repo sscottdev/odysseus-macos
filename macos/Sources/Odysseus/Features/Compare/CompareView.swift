@@ -26,8 +26,9 @@ struct CompareView: View {
                 VStack(spacing: 0) {
                     statusBar
                     if showSelector || run.panes.isEmpty {
-                        CompareModelSelector(model: model, selection: $selection, mode: run.mode, providers: run.providers)
-                            .frame(maxHeight: run.panes.isEmpty ? .infinity : 280, alignment: .top)
+                        CompareModelSelector(model: model, selection: $selection, mode: run.mode, providers: run.providers,
+                                             maxRowsHeight: run.panes.isEmpty ? .infinity : 280)
+                            .frame(maxHeight: run.panes.isEmpty ? .infinity : nil, alignment: .top)
                         Rectangle().fill(theme.palette.tint(8)).frame(height: 1)
                     }
                     if !run.panes.isEmpty {

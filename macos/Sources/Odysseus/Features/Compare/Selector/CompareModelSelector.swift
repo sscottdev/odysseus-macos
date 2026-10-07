@@ -73,6 +73,8 @@ struct CompareModelSelector: View {
     @Binding var selection: [CompareSlot]
     var mode: CompareMode = .chat
     var providers: [SearchProvider] = []
+    /// Tallest the rows get before they scroll.
+    var maxRowsHeight: CGFloat = .infinity
 
     static let maxSlots = 8
     static let storageKey = "odysseus-compare-selections-chat"
@@ -80,6 +82,7 @@ struct CompareModelSelector: View {
     @State private var candidates: LoadState<[CompareCandidate]> = .loading
     @State private var shuffled = false
     @State private var showScoreboard = false
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         Loadable(state: candidates, retry: { Task { await load() } }) { list in
@@ -87,7 +90,12 @@ struct CompareModelSelector: View {
                 EmptyState(symbol: "cpu", title: "No chat models available")
             } else {
                 // Inset like every other screen's content (PARITY.md visual defect 1).
-                ScrollView { rows(list).padding(.horizontal, 20).padding(.vertical, 12) }
+                // Content height when it fits, scrolling beyond that (no empty band below).
+                ScrollView {
+                    rows(list).padding(.horizontal, 20).padding(.vertical, 12)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .frame(height: contentHeight > 0 ? min(contentHeight, maxRowsHeight) : nil)
             }
         }
         .task { await load() }
