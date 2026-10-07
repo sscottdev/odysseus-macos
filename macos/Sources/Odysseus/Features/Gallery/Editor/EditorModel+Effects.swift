@@ -134,11 +134,15 @@ extension EditorModel {
     /// Saves the working state to `/api/editor-drafts` 800 ms after the last change.
     func schedulePersist() {
         guard case .loaded = state, !doc.layers.isEmpty else { return }
-        persistTask?.cancel()
+        // Saves run one after another (a second create before the first returns its id
+        // would duplicate the draft); only the newest change actually saves.
+        persistGeneration += 1
+        let generation = persistGeneration, previous = persistTask
         persistTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            await self?.persistDraft()
+            await previous?.value
+            guard let self, generation == self.persistGeneration else { return }
+            await self.persistDraft()
         }
     }
 
@@ -174,7 +178,7 @@ extension EditorModel {
 
     /// Drops the server draft once the work is saved back to the gallery.
     func clearDraft() {
-        persistTask?.cancel()
+        persistGeneration += 1
         guard let id = draftID else { return }
         draftID = nil
         Task { try? await client.deleteEditorDraft(id) }

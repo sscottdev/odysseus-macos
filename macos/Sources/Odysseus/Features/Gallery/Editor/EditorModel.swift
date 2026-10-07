@@ -86,6 +86,7 @@ final class EditorModel {
     var draftID: String?
     var draftName = "Untitled"
     @ObservationIgnored var persistTask: Task<Void, Never>?
+    @ObservationIgnored var persistGeneration = 0
     @ObservationIgnored var adjCache: [Int: (src: CGImage, adj: EditorAdjustments, out: CGImage)] = [:]
 
     @ObservationIgnored private var flatCache: CGImage?

@@ -89,7 +89,7 @@ private struct EditorScreen: View {
             EditorStackedButton(glyph: "arrow.down.right.and.arrow.up.left", label: "Fit") { editor.fitRequested = true }
             EditorStackedButton(glyph: "1.magnifyingglass", label: "Scale") { editor.zoom = 1 }
             Spacer(minLength: 8)
-            Text("\(editor.doc.width)×\(editor.doc.height)").font(.ody(10)).foregroundStyle(p.muted).help("Canvas size")
+            Text(verbatim: "\(editor.doc.width)×\(editor.doc.height)").font(.ody(10)).foregroundStyle(p.muted).help("Canvas size")
             Menu {
                 Button("Canvas…") { canvasSize = true }
                 Button("Transform layer…") { editor.beginTransform() }

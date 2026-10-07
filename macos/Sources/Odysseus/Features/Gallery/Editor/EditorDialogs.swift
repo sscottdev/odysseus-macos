@@ -39,7 +39,7 @@ struct EditorCanvasSizeSheet: View {
     }
 
     private func field(_ label: String, _ value: Binding<Int>, onChange: @escaping (Int) -> Void) -> some View {
-        TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; onChange($0) }), format: .number)
+        TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; onChange($0) }), format: .number.grouping(.never))
             .textFieldStyle(.roundedBorder).frame(width: 90).accessibilityLabel(label)
     }
 }

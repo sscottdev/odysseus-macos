@@ -117,9 +117,9 @@ struct EditorLandingView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New canvas").font(.odySans(14, .semibold)).foregroundStyle(theme.palette.accent)
             HStack(spacing: 8) {
-                TextField("Width", value: $width, format: .number).textFieldStyle(.roundedBorder).frame(width: 90)
+                TextField("Width", value: $width, format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 90)
                 Text("×").foregroundStyle(theme.palette.muted)
-                TextField("Height", value: $height, format: .number).textFieldStyle(.roundedBorder).frame(width: 90)
+                TextField("Height", value: $height, format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 90)
             }
             HStack {
                 Spacer()
