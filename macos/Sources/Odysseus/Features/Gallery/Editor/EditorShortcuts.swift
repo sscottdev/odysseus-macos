@@ -2,7 +2,7 @@ import Foundation
 
 /// Left-toolbar tools (web: editor/build/toolbar.js). AI tools open the AI panel on their tool.
 enum EditorTool: String, CaseIterable, Identifiable {
-    case move, crop, brush, eraser, lasso, wand, sam, inpaint, rembg, sharpen, enhance
+    case move, crop, brush, eraser, clone, lasso, wand, sam, inpaint, rembg, sharpen, enhance
 
     var id: String { rawValue }
 
@@ -21,6 +21,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .crop: "crop"
         case .brush: "paintbrush.pointed"
         case .eraser: "eraser"
+        case .clone: "square.on.square.dashed"
         case .lasso: "lasso"
         case .wand: "wand.and.stars"
         case .sam: "scope"
@@ -38,6 +39,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .crop: "c"
         case .brush: "b"
         case .eraser: "e"
+        case .clone: "k"
         case .lasso: "l"
         case .wand: "w"
         case .inpaint: "m"
@@ -48,10 +50,10 @@ enum EditorTool: String, CaseIterable, Identifiable {
 
     var isAI: Bool { [.sam, .inpaint, .rembg, .sharpen, .enhance].contains(self) }
     /// Tools that drag a brush over the canvas.
-    var paints: Bool { self == .brush || self == .eraser || self == .inpaint }
+    var paints: Bool { self == .brush || self == .eraser || self == .inpaint || self == .clone }
 
     /// Toolbar groups, separated by a rule.
-    static let groups: [[EditorTool]] = [[.move, .crop], [.brush, .eraser], [.lasso, .wand, .sam],
+    static let groups: [[EditorTool]] = [[.move, .crop], [.brush, .eraser, .clone], [.lasso, .wand, .sam],
                                          [.inpaint, .rembg, .sharpen, .enhance]]
 }
 
@@ -64,6 +66,7 @@ enum EditorCommand: Equatable {
     case confirm, cancel
     case zoomIn, zoomOut, zoomFit, zoomActual
     case toggleShortcuts
+    case transform
 }
 
 /// Key → command map (web: editor/keyboard-shortcuts.js), kept pure so it's testable.
@@ -85,6 +88,7 @@ enum EditorShortcuts {
             case ("a", []), ("a", .option): return .selectAll
             case ("i", .option): return .invertSelection
             case ("j", .option): return .newLayer
+            case ("t", .option): return .transform
             case ("c", []): return .copy
             case ("x", []): return .cut
             case ("v", []): return .paste
@@ -113,7 +117,9 @@ enum EditorShortcuts {
     /// The cheatsheet (web: editor/shortcuts-popover.js).
     static let cheatsheet: [(keys: String, action: String)] = [
         ("⌘Z / ⇧⌘Z", "Undo / redo"),
-        ("V C B E", "Move, crop, brush, eraser"),
+        ("V C B E K", "Move, crop, brush, eraser, clone"),
+        ("⌥-click (clone)", "Set the clone source"),
+        ("⌥⌘T", "Transform layer"),
         ("L W", "Lasso, magic wand"),
         ("M S", "Inpaint, sharpen"),
         ("[ / ]", "Brush size −/+ 10%"),

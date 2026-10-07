@@ -25,7 +25,9 @@ final class GalleryModel {
     /// The photo open in the detail pane (web: #gallery-detail overlay).
     var detailID: String?
     /// The image handed to ImageEditorView (web: the Edit tab).
-    var editing: GalleryImage?
+    var editing: GalleryImage? { didSet { if editing != nil { editingProject = nil } } }
+    /// A blank canvas or saved project open in the Edit tab (when no photo is).
+    var editingProject: EditorModel.Source?
 
     /// Keyboard/Quick Look cursor (web: .gallery-card-focus) and the select-mode set.
     var focusID: String?

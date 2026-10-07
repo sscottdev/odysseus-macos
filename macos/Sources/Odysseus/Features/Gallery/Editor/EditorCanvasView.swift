@@ -99,6 +99,7 @@ private struct EditorPixels: View {
         let stroke = editor.stroke
         let tint = editor.maskTint.map { Color(cgColor: $0) } ?? p.accent
         let checker = EditorChecker.image(light: p.isLight)
+        let pixels = Dictionary(doc.layers.filter(\.visible).map { ($0.id, editor.display($0)) }) { a, _ in a }
         Canvas { ctx, size in
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(p.bg))
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .tiledImage(Image(decorative: checker, scale: 1)))
@@ -106,7 +107,7 @@ private struct EditorPixels: View {
             for layer in doc.layers where layer.visible {
                 let rect = CGRect(x: layer.offset.x * z, y: layer.offset.y * z,
                                   width: CGFloat(layer.image.width) * z, height: CGFloat(layer.image.height) * z)
-                let img = Image(decorative: layer.image, scale: 1).interpolation(sharp ? .none : .high)
+                let img = Image(decorative: pixels[layer.id] ?? layer.image, scale: 1).interpolation(sharp ? .none : .high)
                 let paintsLayer = stroke != nil && layer.id == doc.activeLayerID && layer.activeMaskIndex == nil
                 ctx.drawLayer { l in
                     l.opacity = layer.opacity
