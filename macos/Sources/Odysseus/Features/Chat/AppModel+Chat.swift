@@ -195,6 +195,7 @@ extension AppModel {
         for i in messages.indices { messages[i].ask = nil }
         var userID: UUID?
         if approval == nil, !hideUser {
+            chat.recoveries = 0
             var user = ChatMessage(role: .user, text: text)
             user.attachments = carried + files.map { Attachment(id: "", name: $0.name) }
             userID = user.id
@@ -239,6 +240,11 @@ extension AppModel {
         r.workspace = mode == .agent ? workspace : nil
         r.allowBash = allowBash
         r.incognito = incognito
+        if !chat.may("can_use_agent") { r.mode = .chat }
+        r.activeDocID = chat.activeDocID
+        r.activeEmail = chat.activeEmail.map { ($0.uid, $0.folder, $0.account) }
+        r.research = chat.research && researchAvailable
+        r.rag = chat.rag
         if let m = model {
             r.selectedModel = m.name
             r.selectedEndpointID = m.endpoint.endpointId
@@ -255,6 +261,7 @@ extension AppModel {
 
     private func stream(_ text: String, attachments: [String], approval: ToolApproval?, approvedPlan: String?,
                         planMode plan: Bool, replyID: UUID, continuing: UUID?) async {
+        var recovered = false
         do {
             if selectedSessionID == nil {
                 let session = try await client.createSession(name: incognito ? "Nobody" : "",
@@ -268,14 +275,53 @@ extension AppModel {
             r.approval = approval
             r.planMode = plan && approval == nil
             r.approvedPlan = approvedPlan
+            // Research runs once (chat.js:2074-2078).
+            if r.research { chat.research = false }
             let s = try await client.chatStream(r)
             runID = s.runID
             try await consume(s.events, into: replyID)
         } catch is CancellationError {
         } catch {
-            update(replyID) { $0.error = Self.describe(error) }
+            if await recover(error, replyID: replyID) { recovered = true }
+            else { update(replyID) { $0.error = Self.describe(error) } }
         }
+        let reload = recovered || messages.first { $0.id == replyID }?.research != nil
         await finish(replyID, planMode: plan, continuing: continuing)
+        // A replayed or research turn is rebuilt from the saved transcript (chat.js:3195-3214, 5172-5179).
+        if reload { await reloadHistory() }
+    }
+
+    /// A dropped connection mid-turn reattaches to the run, which keeps going on the
+    /// server: up to 3 times per user turn, 200ms apart (chat.js:4725-4745).
+    private func recover(_ error: Error, replyID: UUID) async -> Bool {
+        guard let sid = selectedSessionID, Self.isRecoverable(error), chat.recoveries < 3 else { return false }
+        chat.recoveries += 1
+        try? await Task.sleep(for: .milliseconds(200))
+        guard selectedSessionID == sid, !Task.isCancelled else { return true }
+        // /api/chat/resume replays the run from its first event.
+        update(replyID) { m in
+            m.rounds = [.init()]
+            m.images = []; m.notes = []; m.docs = []; m.findings = []
+            m.webSources = []; m.ragSources = []; m.memories = []
+            m.ask = nil; m.error = nil; m.metrics = nil; m.research = nil
+            m.status = "Reconnecting"
+        }
+        do {
+            let s = try await client.resume(sessionID: sid)
+            runID = s.runID
+            try await consume(s.events, into: replyID)
+        } catch is CancellationError {
+        } catch {
+            if await recover(error, replyID: replyID) { return true }
+            update(replyID) { $0.error = "Connection lost. The existing run could not be resumed." }
+        }
+        return true
+    }
+
+    /// Network-level failures only; a server error is final (chatStreamErrors.js:17-23).
+    nonisolated static func isRecoverable(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        return e.code != .cancelled
     }
 
     /// Reattaches to a run still going on the server (GET /api/chat/resume replays it from the start).
@@ -306,6 +352,7 @@ extension AppModel {
         var last = Date.distantPast
         for try await event in events {
             if !m.apply(event) { session(event) }
+            if let d = event.docEvent { chat.onDocEvent?(d) }
             let textOnly: Bool = switch event { case .delta, .thinking: true; default: false }
             if !textOnly || Date.now.timeIntervalSince(last) > 0.05 {
                 guard messages.contains(where: { $0.id == id }) else { return }
@@ -333,12 +380,51 @@ extension AppModel {
             let d = raw["data"]
             notify("Context trimmed for this model (\(d?["messages_after"]?.intValue ?? 0)/\(d?["messages_before"]?.intValue ?? 0) messages sent)")
         case "ui_control":
-            let d = raw["data"]
-            switch d?["ui_event"]?.stringValue {
-            case "set_mode": if let m = d?["mode"]?.stringValue.flatMap(ChatMode.init) { mode = m }
-            case "toggle" where d?["toggle_name"]?.stringValue == "web": webSearch = d?["state"]?.boolValue ?? !webSearch
+            if let d = raw["data"]?.objectValue { uiControl(d) }
+        default: break
+        }
+    }
+
+    /// The agent's `ui_control` tool (src/ai_interaction.py:620-935; web chatStream.js:45-240).
+    /// `highlight`/`clear_highlight` target web DOM selectors and have no native meaning.
+    func uiControl(_ d: [String: JSONValue]) {
+        switch d["ui_event"]?.stringValue {
+        case "toggle":
+            let on = d["state"]?.boolValue ?? true
+            switch d["toggle_name"]?.stringValue {
+            case "web": webSearch = on
+            case "bash": allowBash = on
+            case "rag": chat.rag = on
+            case "research": setResearch(on)
+            case "incognito": incognito = on
             default: break
             }
+        case "set_mode":
+            if let m = d["mode"]?.stringValue.flatMap(ChatMode.init) { mode = m }
+        case "switch_model":
+            // The server already saved the session's model; just reflect it.
+            if let name = d["model"]?.stringValue,
+               let ep = endpoints.first(where: { $0.url == d["endpoint_url"]?.stringValue && $0.models.contains(name) })
+                ?? endpoints.first(where: { $0.models.contains(name) }) {
+                model = (ep, name)
+            }
+        case "set_theme":
+            if let name = d["theme_name"]?.stringValue { chat.themeRequest = .select(name) }
+        case "create_theme":
+            if let name = d["theme_name"]?.stringValue, let raw = d["colors"],
+               let data = try? JSONEncoder().encode(raw), let colors = try? JSONDecoder().decode(ThemeColors.self, from: data) {
+                chat.themeRequest = .create(name, colors)
+            }
+        case "open_panel":
+            let panels: [String: Feature] = ["documents": .library, "gallery": .gallery, "email": .email,
+                                             "notes": .notes, "memories": .brain, "skills": .brain,
+                                             "settings": .settings, "cookbook": .cookbook]
+            if let f = d["panel"]?.stringValue.flatMap({ panels[$0] }) { feature = f }
+        case "open_email_reply":
+            guard let uid = d["uid"]?.stringValue else { return }
+            let folder = d["folder"]?.stringValue ?? "INBOX", mode = d["mode"]?.stringValue ?? "reply"
+            if let open = chat.openEmailReply { open(uid, folder, mode, d["body"]?.stringValue) }
+            else { feature = .email }
         default: break
         }
     }
@@ -354,6 +440,13 @@ extension AppModel {
                 messages[i].plan = p
                 activePlan = p
             }
+            // Tools ran but almost no prose: offer Continue (chat.js:4036-4066).
+            let m = messages[i]
+            if m.hasTools, m.images.isEmpty, m.error == nil, !m.stopped, m.ask == nil, m.roundsExhausted == nil,
+               ThinkSplit.split(m.text).reply.trimmingCharacters(in: .whitespacesAndNewlines).count < 24 {
+                messages[i].pausedMidTask = true
+            }
+            messages[i].status = nil
             // Regenerate: the new reply joins its variants.
             if !messages[i].variants.isEmpty, messages[i].error == nil, !messages[i].text.isEmpty {
                 messages[i].variants.append(.init(raw: messages[i].text, label: "regen"))
@@ -573,6 +666,23 @@ extension AppModel {
         let tail = String(m.text.suffix(500))
         send("\(Self.continuePrompt)\n\n\(tail)\n\nDo NOT repeat what you already said. Continue exactly from where you were cut off.",
              hideUser: true, continuing: id)
+    }
+
+    func continuePausedTask(_ id: UUID) {
+        update(id) { $0.pausedMidTask = false }
+        send("Continue — you stopped before finishing. Pick up exactly where you left off and complete the task.")
+    }
+
+    /// Research excludes web search and the shell (app.js:864-975, 2217-2224).
+    func setResearch(_ on: Bool) {
+        guard !on || researchAvailable else { return notify("Deep research is turned off") }
+        chat.research = on
+        if on { webSearch = false; allowBash = false }
+    }
+
+    /// Deep research can be offered: admin flag, privilege and Appearance (app.js:1494-1516).
+    var researchAvailable: Bool {
+        chat.feature("deep_research") && chat.may("can_use_research")
     }
 
     func continueAfterLimit() {

@@ -24,6 +24,15 @@ public struct ChatRequest: Sendable {
     public var allowBash: Bool?
     /// No memory recall/save and no history (chat.js:1922).
     public var incognito = false
+    /// The document open beside the chat (`active_doc_id`); escalates to agent mode
+    /// unless incognito (chat.js:1891-1895).
+    public var activeDocID: String?
+    /// The email open in the reader (`active_email_uid/folder/account`, chat.js:1864-1875).
+    public var activeEmail: (uid: String, folder: String, account: String?)?
+    /// Deep research for this turn (`use_research`); forces chat mode, no plan (chat.js:1910-1915).
+    public var research = false
+    /// False posts `use_rag=false`; the server searches documents when the field is absent.
+    public var rag = true
 
     public init(sessionID: String, message: String) {
         self.sessionID = sessionID
@@ -42,17 +51,28 @@ public struct ChatRequest: Sendable {
         if !attachments.isEmpty, let json = try? JSONEncoder().encode(attachments) {
             f.append(("attachments", String(decoding: json, as: UTF8.self)))
         }
-        // Plan mode and an approved plan both force agent mode (chat.js:1880-1896).
-        let agent = mode == .agent || planMode || approvedPlan != nil
-        f.append(("mode", agent ? "agent" : "chat"))
-        f.append(("plan_mode", planMode ? "true" : "false"))
-        if !planMode, let approvedPlan { f.append(("approved_plan", String(approvedPlan.prefix(8192)))) }
+        if let activeDocID { f.append(("active_doc_id", activeDocID)) }
+        if let e = activeEmail {
+            f.append(("active_email_uid", e.uid))
+            f.append(("active_email_folder", e.folder.isEmpty ? "INBOX" : e.folder))
+            if let a = e.account, !a.isEmpty { f.append(("active_email_account", a)) }
+        }
+        let research = research && approval == nil
+        let plan = planMode && !research
+        // Plan mode, an approved plan and an open document force agent mode (chat.js:1880-1896).
+        let agent = mode == .agent || plan || approvedPlan != nil || (activeDocID != nil && !incognito)
+        // Research always runs in chat mode (chat.js:1910-1915).
+        f.append(("mode", agent && !research ? "agent" : "chat"))
+        f.append(("plan_mode", plan ? "true" : "false"))
+        if !plan, let approvedPlan { f.append(("approved_plan", String(approvedPlan.prefix(8192)))) }
         if agent {
             f.append(("allow_web_search", webSearch ? "true" : "false"))
         } else if webSearch {
             f.append(("use_web", "true"))
         }
+        if research { f.append(("use_research", "true")) }
         if agent, let allowBash { f.append(("allow_bash", allowBash ? "true" : "false")) }
+        if !rag { f.append(("use_rag", "false")) }
         if let workspace, !workspace.isEmpty { f.append(("workspace", workspace)) }
         if let presetID { f.append(("preset_id", presetID)) }
         if incognito { f.append(("incognito", "true")) }
@@ -112,6 +132,40 @@ public struct CustomPreset: Codable, Sendable, Equatable {
         enabled != false && (!name.isEmpty || !systemPrompt.isEmpty || !injectPrefix.isEmpty
             || !injectSuffix.isEmpty || temperature != 1.0 || maxTokens != 0)
     }
+}
+
+extension GeneratedImage: Hashable {
+    /// From a chat payload: `generated_image`, `tool_output` or a history tool event
+    /// (src/agent_loop.py:6038-6054, 6207-6209). Nil when there's no image url.
+    public init?(chatEvent raw: [String: JSONValue]) {
+        guard let url = raw["image_url"]?.stringValue ?? raw["url"]?.stringValue, !url.isEmpty else { return nil }
+        self.url = url
+        galleryID = raw["image_id"]?.stringValue ?? raw["image_id"]?.intValue.map(String.init)
+        prompt = raw["image_prompt"]?.stringValue
+        model = raw["image_model"]?.stringValue
+        size = raw["image_size"]?.stringValue
+        quality = raw["image_quality"]?.stringValue
+    }
+
+    /// Download name: the prompt's first 40 letters and digits (chatRenderer.js:1488).
+    public var fileName: String {
+        let base = String((prompt ?? "").filter { $0.isLetter || $0.isNumber }.prefix(40))
+        return (base.isEmpty ? "image" : base) + ".png"
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.url == b.url && a.galleryID == b.galleryID && a.prompt == b.prompt && a.model == b.model
+            && a.size == b.size && a.quality == b.quality
+    }
+
+    public func hash(into h: inout Hasher) { h.combine(url); h.combine(galleryID) }
+}
+
+/// A route that answered 200 with `{"success": false, "message": ...}`.
+public struct ServerMessage: LocalizedError, Sendable {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
 }
 
 /// POST /api/shell/exec reply (routes/shell_routes.py:960-976).
@@ -243,6 +297,51 @@ extension OdysseusClient {
 
     public func presetTemplates() async throws -> [PresetTemplate] {
         try await getJSON("api/presets/templates")
+    }
+
+    /// Upserts a saved persona (admin only; an empty id makes a new one). preset_routes.py:56-64.
+    public func savePresetTemplate(id: String, name: String, systemPrompt: String, temperature: Double,
+                                   maxTokens: Int) async throws {
+        try await presetReply(jsonRequest("api/presets/templates", [
+            "id": id, "name": name, "system_prompt": systemPrompt,
+            "temperature": temperature, "max_tokens": maxTokens,
+        ]))
+    }
+
+    public func deletePresetTemplate(id: String) async throws {
+        try await presetReply(request("api/presets/templates/\(id)", method: "DELETE"))
+    }
+
+    /// AI expand: turns a name and notes into a full character prompt (preset_routes.py:73-111).
+    public func expandPreset(name: String, prompt: String, model: String) async throws -> String {
+        struct Reply: Decodable { var success: Bool; var prompt: String?; var message: String? }
+        let r: Reply = try decode(try await raw(jsonRequest("api/presets/expand",
+            ["name": name, "prompt": prompt, "model": model]), check: true).0)
+        guard r.success, let p = r.prompt else { throw ServerMessage(r.message ?? "Expand failed") }
+        return p
+    }
+
+    /// These routes answer 200 with `{"success": false, "message"}` on failure.
+    private func presetReply(_ req: URLRequest) async throws {
+        struct Reply: Decodable { var success: Bool?; var message: String? }
+        let r: Reply = try decode(try await raw(req, check: true).0)
+        if r.success == false { throw ServerMessage(r.message ?? "Failed") }
+    }
+
+    // MARK: Vision / OCR text of an image upload (routes/upload_routes.py:451-524)
+
+    /// The cached caption/OCR text, computed on first read; `force` re-runs the vision model.
+    public func visionText(uploadID: String, force: Bool = false) async throws -> String {
+        struct Reply: Decodable { var text: String? }
+        let r: Reply = try await getJSON("api/upload/\(uploadID)/vision", query: force ? ["force": "1"] : [:])
+        return r.text ?? ""
+    }
+
+    /// Saves a corrected text; later turns treat it as authoritative.
+    public func setVisionText(uploadID: String, text: String) async throws {
+        var req = try jsonRequest("api/upload/\(uploadID)/vision", ["text": text])
+        req.httpMethod = "PUT"
+        _ = try await raw(req, check: true)
     }
 
     // MARK: Workspace, code runner

@@ -15,6 +15,7 @@ struct Composer: View {
     @State private var pasteMonitor: Any?
     @State private var presetSheet = false
     @State private var picking = false
+    @AppStorage(UIVisibility.key) private var visData = Data()
 
     private var slashRows: [SlashCommands.Row] { slashDismissed ? [] : SlashCommands.matches(model.draft) }
     /// Previous prompts, newest first (composerArrowUpRecall.js).
@@ -23,6 +24,11 @@ struct Composer: View {
     var body: some View {
         @Bindable var model = model
         let p = theme.palette
+        // Appearance → Chat Bar, admin feature flags and privileges (app.js:1311-1359, 1494-1516, 2739-2761).
+        let vis = SidebarView.visibility(visData)
+        let chat = model.chat
+        let canAgent = chat.may("can_use_agent")
+        let showResearch = vis("research-btn") && model.researchAvailable
         VStack(alignment: .leading, spacing: 8) {
             if !model.pending.isEmpty { AttachStrip(model: model) }
             if VoiceInput.shared.recording {
@@ -62,21 +68,45 @@ struct Composer: View {
                 ModelPicker(model: model)
             }
             HStack(spacing: 12) {
-                Menu {
-                    Button("Attach files…") { picking = true }
-                    if model.mode == .agent {
-                        Button("Workspace…") { pickWorkspace() }
+                if vis("overflow-plus-btn") {
+                    Menu {
+                        if vis("attach-btn") { Button("Attach files…") { picking = true } }
+                        if model.mode == .agent {
+                            Button("Workspace…") { pickWorkspace() }
+                        }
+                        if vis("preset-mini-btn") { Button("Persona & prompt…") { presetSheet = true } }
+                        if canAgent {
+                            Button(model.planMode ? "Plan mode off" : "Plan mode on") { model.planMode.toggle() }
+                        }
+                        if showResearch {
+                            Button(chat.research ? "Deep research off" : "Deep research") { model.setResearch(!chat.research) }
+                        }
+                        if vis("rag-toggle-btn") {
+                            Button(chat.rag ? "Document search (RAG) off" : "Document search (RAG)") { chat.rag.toggle() }
+                        }
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted)
                     }
-                    Button("Persona & prompt…") { presetSheet = true }
-                    Button(model.planMode ? "Plan mode off" : "Plan mode on") { model.planMode.toggle() }
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted)
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("More tools")
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("More tools")
-                toggle("globe", on: model.webSearch, label: "Web search") { model.webSearch.toggle() }
-                if model.mode == .agent {
+                if vis("web-toggle-btn"), chat.feature("web_search") {
+                    toggle("globe", on: model.webSearch, label: "Web search") {
+                        model.webSearch.toggle()
+                        if model.webSearch { chat.research = false }
+                    }
+                }
+                if chat.research {
+                    Pill(symbol: "doc.text.magnifyingglass", text: "Deep Research",
+                         help: "The next message runs deep research. Click to turn off.") { chat.research = false }
+                }
+                if chat.rag {
+                    Pill(symbol: "books.vertical", text: "RAG", help: "Searching your documents. Click to turn off.") { chat.rag = false }
+                }
+                if model.mode == .agent, vis("bash-toggle-btn"), chat.may("can_use_bash") {
                     toggle("terminal", on: model.allowBash, label: "Shell access") { model.allowBash.toggle() }
+                }
+                if model.mode == .agent {
                     if let ws = model.workspace {
                         Pill(symbol: "folder", text: (ws as NSString).lastPathComponent,
                              help: "Workspace: \(ws)\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to clear.") {
@@ -96,7 +126,7 @@ struct Composer: View {
                     }
                 }
                 Spacer()
-                ModePill(mode: $model.mode)
+                if vis("mode-toggle"), canAgent { ModePill(mode: $model.mode) }
                 SendButton(model: model)
             }
         }
@@ -421,6 +451,10 @@ struct PresetSheet: View {
     @State private var p = CustomPreset()
     @State private var tab = 0
     @State private var templates: [PresetTemplate] = []
+    /// The saved persona last loaded into the form (Delete targets it).
+    @State private var loaded: PresetTemplate?
+    @State private var confirmDelete = false
+    @State private var expanding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -428,21 +462,31 @@ struct PresetSheet: View {
             Picker("", selection: $tab) { Text("Character").tag(0); Text("Inject").tag(1) }
                 .pickerStyle(.segmented).labelsHidden()
             if tab == 0 {
-                if !templates.isEmpty {
-                    Menu("Load saved persona…") {
-                        ForEach(templates) { t in
-                            Button(t.name) {
-                                p.name = t.name
-                                p.systemPrompt = t.systemPrompt ?? ""
-                                p.temperature = t.temperature ?? 1
-                                p.maxTokens = t.maxTokens ?? 0
+                HStack(spacing: 8) {
+                    if !templates.isEmpty {
+                        Menu(loaded?.name ?? "Load saved persona…") {
+                            ForEach(templates) { t in
+                                Button(t.name) {
+                                    loaded = t
+                                    p.name = t.name
+                                    p.systemPrompt = t.systemPrompt ?? ""
+                                    p.temperature = t.temperature ?? 1
+                                    p.maxTokens = t.maxTokens ?? 0
+                                }
                             }
                         }
+                        .font(.ody(11)).fixedSize()
                     }
-                    .font(.ody(11)).fixedSize()
+                    if loaded != nil { OdyButton("Delete") { confirmDelete = true } }
+                    Spacer()
+                    OdyButton(expanding ? "Expanding..." : "Expand") { expand() }
+                        .disabled(expanding || (p.name.isEmpty && p.systemPrompt.isEmpty))
+                        .help("AI expand — turn your notes into a full system prompt")
                 }
                 OdyField("Character name", text: $p.name)
                 OdyTextArea("System prompt", text: $p.systemPrompt, minHeight: 120)
+                    .opacity(expanding ? 0.3 : 1)
+                    .overlay { if expanding { ProgressView("Expanding").font(.ody(11)) } }
             } else {
                 SectionHeader("Prefix (before each message)")
                 OdyTextArea("e.g. Answer in French:", text: $p.injectPrefix, minHeight: 50)
@@ -473,15 +517,58 @@ struct PresetSheet: View {
                     on.enabled = true
                     on.temperature = min(2, max(0, on.temperature))
                     if tab == 1, model.preset?.isActive != true { on.name = ""; on.systemPrompt = "" }
-                    Task { await model.savePreset(on); dismiss() }
+                    let template = templates.first { $0.name == on.name }
+                    Task {
+                        await model.savePreset(on)
+                        // A named persona is also kept as a saved template (presets.js:746-896).
+                        if !on.name.isEmpty {
+                            try? await model.client.savePresetTemplate(
+                                id: template?.id ?? "", name: on.name, systemPrompt: on.systemPrompt,
+                                temperature: on.temperature, maxTokens: on.maxTokens)
+                        }
+                        dismiss()
+                    }
                 }
             }
         }
         .padding(20).frame(width: 480)
+        .confirmationDialog("Delete \"\(loaded?.name ?? "")\"?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) { deleteLoaded() }
+        }
         .task {
             p = model.preset ?? CustomPreset()
             if p.name.isEmpty, let c = p.characterName { p.name = c }
             templates = (try? await model.client.presetTemplates()) ?? []
+        }
+    }
+
+    /// POST /api/presets/expand with the current model (presets.js:103-158).
+    private func expand() {
+        expanding = true
+        Task {
+            defer { expanding = false }
+            do {
+                p.systemPrompt = try await model.client.expandPreset(name: p.name, prompt: p.systemPrompt,
+                                                                    model: model.model?.name ?? "")
+            } catch { model.notify(AppModel.describe(error)) }
+        }
+    }
+
+    /// Deletes the loaded template; if it's the active persona, that turns off too (presets.js:236-266).
+    private func deleteLoaded() {
+        guard let t = loaded else { return }
+        Task {
+            do {
+                try await model.client.deletePresetTemplate(id: t.id)
+                templates.removeAll { $0.id == t.id }
+                loaded = nil
+                if model.preset?.isActive == true, model.preset?.name == t.name {
+                    var off = model.preset ?? CustomPreset()
+                    off.enabled = false
+                    await model.savePreset(off)
+                }
+                p = CustomPreset()
+            } catch { model.notify(AppModel.describe(error)) }
         }
     }
 }

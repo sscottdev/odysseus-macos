@@ -97,9 +97,13 @@ enum SlashCommands {
         guard !parts.isEmpty else { return false }
         var cmd = parts.removeFirst().lowercased()
         // `/chats sub …` and `/toggle sub …` groups flatten to their sub-commands.
+        let toggleGroup = ["toggle", "t"].contains(cmd)
         if ["chats", "chat", "session", "sessions", "s", "toggle", "t"].contains(cmd), let sub = parts.first {
             cmd = sub.lowercased(); parts.removeFirst()
         }
+        // `/toggle research|rag [on|off]` (slashCommands.js:922-940, 1221).
+        if toggleGroup, ["research", "r"].contains(cmd) { cmd = "toggle-research" }
+        if toggleGroup, cmd == "rag" { cmd = "toggle-rag" }
         let arg = parts.joined(separator: " ")
         let c = m.client
 
@@ -185,6 +189,12 @@ enum SlashCommands {
         case "bash", "shell", "b":
             m.allowBash = arg == "on" ? true : arg == "off" ? false : !m.allowBash
             m.notify("Shell access \(m.allowBash ? "on" : "off")")
+        case "toggle-research":
+            m.setResearch(arg == "on" ? true : arg == "off" ? false : !m.chat.research)
+            m.notify("Deep research \(m.chat.research ? "on for the next message" : "off")")
+        case "toggle-rag":
+            m.chat.rag = arg == "on" ? true : arg == "off" ? false : !m.chat.rag
+            m.notify("Document search (RAG) \(m.chat.rag ? "on" : "off")")
         case "plan":
             m.planMode.toggle()
             m.notify("Plan mode \(m.planMode ? "on" : "off")")
