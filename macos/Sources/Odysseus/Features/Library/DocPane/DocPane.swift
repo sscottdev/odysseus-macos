@@ -35,6 +35,11 @@ final class DocPaneModel {
         if let p = instances[ObjectIdentifier(model)] { return p }
         let p = DocPaneModel(client: model.client)
         instances[ObjectIdentifier(model)] = p
+        // Chat's document cards open the exact doc beside the chat.
+        model.chat.openDocument = { [weak p, weak model] id in
+            p?.open(id: id)
+            model?.feature = .chat
+        }
         return p
     }
 

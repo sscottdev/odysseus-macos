@@ -63,6 +63,11 @@ struct EmailLibraryReader: View {
             }
         }
         .task { await load() }
+        // The open email rides along as chat context (active_email_*, chat.js:1860-1875).
+        .onAppear { ChatState.shared.activeEmail = .init(uid: message.uid, folder: folder, account: accountID) }
+        .onDisappear {
+            if ChatState.shared.activeEmail?.uid == message.uid { ChatState.shared.activeEmail = nil }
+        }
         .onChange(of: bubbles) { if case let .loaded(d) = detail { render(d) } }
         .alert("Translate to", isPresented: $askLanguage) {
             TextField("Write language...", text: $customLanguage)

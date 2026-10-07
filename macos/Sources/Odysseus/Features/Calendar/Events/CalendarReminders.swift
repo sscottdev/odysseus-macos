@@ -16,7 +16,6 @@ enum CalendarReminders {
     static func schedule(_ note: CalendarReminderNote) async {
         guard available, let dueString = note.dueDate, let due = parseDue(dueString), due > .now else { return }
         let center = UNUserNotificationCenter.current()
-        center.delegate = ForegroundPresenter.shared
         guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
         let content = UNMutableNotificationContent()
         content.title = note.title ?? "Calendar Reminder"
@@ -44,12 +43,4 @@ enum CalendarReminders {
         (try? Date(s, strategy: .iso8601))
             ?? (try? Date(s, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
     }
-}
-
-/// Shows reminders as banners while the app is frontmost (the default is to hide them).
-private final class ForegroundPresenter: NSObject, UNUserNotificationCenterDelegate, Sendable {
-    static let shared = ForegroundPresenter()
-
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
-        async -> UNNotificationPresentationOptions { [.banner, .sound] }
 }

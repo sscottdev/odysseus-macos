@@ -54,7 +54,7 @@ enum Feature: String, CaseIterable, Identifiable {
     @MainActor @ViewBuilder
     func screen(_ model: AppModel) -> some View {
         switch self {
-        case .chat: ChatView(model: model)
+        case .chat: ChatView(model: model).docPane(model)
         case .search: SearchView(model: model)
         case .email: EmailView(model: model)
         case .brain: BrainView(model: model)

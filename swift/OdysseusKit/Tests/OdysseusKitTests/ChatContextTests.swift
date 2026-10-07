@@ -83,7 +83,7 @@ final class ChatContextStub: URLProtocol {
         // src/agent_loop.py:2131-2146
         #expect(event(#"{"type": "doc_stream_open", "title": "Plan", "language": "markdown"}"#).docEvent
             == .open(title: "Plan", language: "markdown"))
-        #expect(event(##"{"type": "doc_stream_delta", "content": "# Plan"}"##).docEvent == .delta(content: "# Plan"))
+        #expect(event(##"{"type": "doc_stream_delta", "content": "# Plan"}"##).docEvent == .delta("# Plan"))
         // src/agent_loop.py:5922
         #expect(event(#"{"type": "doc_update", "doc_id": "d1", "title": "Plan", "language": "markdown", "content": "x", "version": 3}"#).docEvent
             == .update(.init(docID: "d1", title: "Plan", language: "markdown", content: "x", version: 3)))
@@ -96,7 +96,7 @@ final class ChatContextStub: URLProtocol {
     @Test func documentToolOutputIsAnUpdate() {
         // src/agent_loop.py:6006-6014
         let e = event(#"{"type": "tool_output", "tool": "create_document", "output": "ok", "exit_code": 0, "doc_id": "d2", "document_title": "T", "document_version": 1}"#)
-        #expect(e.docEvent == .update(.init(docID: "d2", title: "T", language: nil, content: nil, version: 1)))
+        #expect(e.docEvent == .update(.init(docID: "d2", title: "T", content: "", version: 1)))
         #expect(event(#"{"type": "tool_output", "tool": "bash", "output": "ok"}"#).docEvent == nil)
     }
 

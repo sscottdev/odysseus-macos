@@ -44,9 +44,6 @@ final class ChatState {
 
     // MARK: Cross-area context (chat.js:1751-1875)
 
-    /// The document open beside the chat; sent as `active_doc_id`, and it puts the
-    /// turn in agent mode. The docs package sets and clears it.
-    var activeDocID: String?
     /// The email open in the reader; sent as `active_email_*`. The email package sets it.
     var activeEmail: ActiveEmail?
 
@@ -56,9 +53,6 @@ final class ChatState {
         var account: String?
     }
 
-    /// Document events from the chat stream (doc_stream_open/delta, doc_update,
-    /// doc_suggestions). The docs package registers here to stream into its editor.
-    @ObservationIgnored var onDocEvent: ((DocStreamEvent) -> Void)?
     /// Opens a document by id; until a docs package sets it, chat just shows the Library.
     @ObservationIgnored var openDocument: ((String) -> Void)?
     /// Opens a generated image in the gallery (`edit` false) or the image editor; the

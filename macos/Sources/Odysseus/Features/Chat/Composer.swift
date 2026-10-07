@@ -151,6 +151,11 @@ struct Composer: View {
             Task { await SlashCommands.loadSkills(model.client) }
         }
         .onDisappear { if let m = pasteMonitor { NSEvent.removeMonitor(m); pasteMonitor = nil } }
+        // Shortcuts (focus_input, tts) bump these ticks; keyboard-shortcuts.js.
+        .onChange(of: model.focusComposerTick) { focused = true }
+        .onChange(of: model.ttsToggleTick) {
+            if let reply = model.messages.last(where: { $0.role == .assistant }) { Speaker.shared.toggle(reply.text) }
+        }
     }
 
     private func toggle(_ symbol: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {

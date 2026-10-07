@@ -241,7 +241,6 @@ extension AppModel {
         r.allowBash = allowBash
         r.incognito = incognito
         if !chat.may("can_use_agent") { r.mode = .chat }
-        r.activeDocID = chat.activeDocID
         r.activeEmail = chat.activeEmail.map { ($0.uid, $0.folder, $0.account) }
         r.research = chat.research && researchAvailable
         r.rag = chat.rag
@@ -271,6 +270,7 @@ extension AppModel {
             }
             guard let sid = selectedSessionID else { return }
             var r = request(sid, text)
+            r.activeDocID = await docPane.activeDocForSend()
             r.attachments = attachments
             r.approval = approval
             r.planMode = plan && approval == nil
@@ -352,7 +352,7 @@ extension AppModel {
         var last = Date.distantPast
         for try await event in events {
             if !m.apply(event) { session(event) }
-            if let d = event.docEvent { chat.onDocEvent?(d) }
+            _ = docPane.handle(event)
             let textOnly: Bool = switch event { case .delta, .thinking: true; default: false }
             if !textOnly || Date.now.timeIntervalSince(last) > 0.05 {
                 guard messages.contains(where: { $0.id == id }) else { return }
