@@ -54,8 +54,9 @@ struct NotesView: View {
             Button("Delete", role: .destructive) { store.confirm?.action(); store.confirm = nil }
             Button("Cancel", role: .cancel) { store.confirm = nil }
         }
+        .onDisappear { store.commitOpenEditor() }
         .onExitCommand {
-            if store.draft != nil { store.draft = nil }
+            if store.draft != nil { store.closeEditor() }
             else if store.selecting { store.exitSelect() }
             else if store.showingArchived { Task { await store.toggleArchive() } }
         }

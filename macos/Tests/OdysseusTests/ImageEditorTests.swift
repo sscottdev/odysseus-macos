@@ -53,7 +53,7 @@ private func halves() -> CGImage {
 
     @MainActor @Test func liveEditsRecordOneStepAndEditsRecordEach() {
         let m = EditorModel(client: OdysseusClient(baseURL: URL(string: "http://127.0.0.1:9")!),
-                            imageURL: URL(string: "http://127.0.0.1:9/x.png")!, imageID: nil)
+                            source: .image(URL(string: "http://127.0.0.1:9/x.png")!), imageID: nil)
         m.edit("Add layer") { $0 = EditorDocument(image: solid(8, 8, (255, 0, 0, 255))) }
         let id = m.doc.layers[0].id
         for v in stride(from: 0.9, through: 0.3, by: -0.1) { m.setOpacity(id, v) }

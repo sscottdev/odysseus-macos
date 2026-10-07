@@ -8,6 +8,9 @@ struct MonthGrid: View {
     @Environment(ThemeStore.self) private var theme
     let cal: CalendarGridModel
     let open: (CalendarEvent) -> Void
+    /// Drop of an event (uid) on a day (web month drag-and-drop).
+    var move: (String, String) -> Void = { _, _ in }
+    var delete: (CalendarEvent) -> Void = { _ in }
 
     private let headerHeight: CGFloat = 22
 
@@ -35,7 +38,7 @@ struct MonthGrid: View {
                             ForEach(cal.days(from: rowStart, count: 7), id: \.self) { day in
                                 DayCell(cal: cal, day: day, inMonth: day.hasPrefix(month), barCount: bars.count,
                                         singles: cal.events(on: day).filter { !multi.contains($0.uid) },
-                                        open: open)
+                                        open: open, move: move, delete: delete)
                                     .frame(minHeight: rowHeight)
                             }
                         }
@@ -48,6 +51,8 @@ struct MonthGrid: View {
                                         .frame(width: max(8, (Double(bar.span) - bar.startFrac - (1 - bar.endFrac)) * w - 2))
                                         .offset(x: (Double(bar.col) + bar.startFrac) * w + 1, y: 2 + Double(bar.slot) * 12)
                                         .onTapGesture { open(bar.event) }
+                                        .draggable(bar.event.uid)
+                                        .contextMenu { EventMenu(event: bar.event, open: open, delete: delete) }
                                 }
                             }
                         }
@@ -69,7 +74,10 @@ private struct DayCell: View {
     let barCount: Int
     let singles: [CalendarEvent]
     let open: (CalendarEvent) -> Void
+    let move: (String, String) -> Void
+    let delete: (CalendarEvent) -> Void
     @State private var hover = false
+    @State private var dropTarget = false
 
     var body: some View {
         let p = theme.palette
@@ -85,6 +93,8 @@ private struct DayCell: View {
             ForEach(singles.prefix(3)) { e in
                 EventRow(event: e, color: cal.color(e, fallback: p.accent), time: e.timeLabel(calendar: cal.cal))
                     .onTapGesture { open(e) }
+                    .draggable(e.uid)
+                    .contextMenu { EventMenu(event: e, open: open, delete: delete) }
             }
             if singles.count > 3 {
                 Text("+\(singles.count - 3) more").font(.ody(9)).opacity(0.55).padding(.leading, 6)
@@ -99,8 +109,16 @@ private struct DayCell: View {
                 RoundedRectangle(cornerRadius: 8).strokeBorder(isToday ? p.accent : p.accent.opacity(0.65), lineWidth: 2)
             }
         }
+        .overlay {
+            if dropTarget { RoundedRectangle(cornerRadius: 8).strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 3])) }
+        }
         .opacity(inMonth ? 1 : 0.25)
         .contentShape(.rect)
+        .dropDestination(for: String.self) { uids, _ in
+            guard let uid = uids.first else { return false }
+            move(uid, day)
+            return true
+        } isTargeted: { dropTarget = $0 }
         .onHover { hover = $0 }
         .onTapGesture { cal.select(day) }
         .accessibilityElement(children: .contain)
@@ -171,5 +189,17 @@ private struct MultiDayBar: View {
             .help(event.summary)
             .accessibilityLabel(event.summary)
             .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// The per-event ⋯ menu (web `_showEventMoreMenu`): Edit, Delete.
+struct EventMenu: View {
+    let event: CalendarEvent
+    let open: (CalendarEvent) -> Void
+    let delete: (CalendarEvent) -> Void
+
+    var body: some View {
+        Button("Edit", systemImage: "pencil") { open(event) }
+        Button("Delete", systemImage: "trash", role: .destructive) { delete(event) }
     }
 }

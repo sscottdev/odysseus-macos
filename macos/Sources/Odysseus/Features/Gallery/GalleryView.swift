@@ -32,6 +32,7 @@ struct GalleryActions {
     var promptRenameAlbum: (GalleryAlbum) -> Void
     var quickLook: () -> Void
     var edit: (GalleryImage) -> Void
+    var discuss: (GalleryImage) -> Void = { _ in }
 
     func upload(into album: String?) { uploadInto(album) }
 }
@@ -78,8 +79,13 @@ private struct GalleryContainer: View {
                     GalleryAlbumsView(gallery: gallery, actions: actions)
                 case .edit:
                     if let editing = gallery.editing {
-                        ImageEditorView(model: model, imageURL: model.client.url(editing.url), imageID: editing.id,
+                        ImageEditorView(model: model, source: .image(model.client.url(editing.url)), imageID: editing.id,
                                         onSaved: { gallery.refresh() })
+                    } else if let project = gallery.editingProject {
+                        ImageEditorView(model: model, source: project, onSaved: { gallery.refresh() })
+                    } else {
+                        EditorLandingView(client: model.client, open: { gallery.editingProject = $0 },
+                                          browse: { gallery.tab = .photos })
                     }
                 }
             }
@@ -153,17 +159,25 @@ private struct GalleryContainer: View {
         return HStack(spacing: 0) {
             tab(.photos, "Photos", "photo")
             tab(.albums, "Albums", "square.grid.2x2")
-            if let editing = gallery.editing {
-                tab(.edit, "Edit: \(String(editing.label.prefix(24)))", "pencil")
+            tab(.edit, editTitle, "pencil")
+            if gallery.editing != nil || gallery.editingProject != nil {
                 OdyIconButton(symbol: "xmark", label: "Close edit") {
                     gallery.editing = nil
-                    if gallery.tab == .edit { gallery.tab = .photos }
+                    gallery.editingProject = nil
                 }
             }
             Spacer()
         }
         .padding(.horizontal, 12)
         .overlay(alignment: .bottom) { Rectangle().fill(p.tint(6)).frame(height: 1) }
+    }
+
+    private var editTitle: String {
+        if let editing = gallery.editing { return "Edit: \(String(editing.label.prefix(24)))" }
+        switch gallery.editingProject {
+        case let .blank(_, _, name), let .draft(_, name): return "Edit: \(String(name.prefix(24)))"
+        default: return "Edit"
+        }
     }
 
     private func tab(_ t: GalleryModel.Tab, _ title: String, _ symbol: String) -> some View {
@@ -230,8 +244,21 @@ private struct GalleryContainer: View {
             edit: { img in
                 gallery.editing = img
                 gallery.tab = .edit
-            }
+            },
+            discuss: discuss
         )
+    }
+
+    /// "Discuss": a new chat with the photo attached and a starter line (gallery.js:1525).
+    private func discuss(_ img: GalleryImage) {
+        Task {
+            do {
+                let file = try await GalleryFiles.local(img, client: gallery.client)
+                model.newChat()
+                model.pending = [PendingAttachment(url: file)]
+                model.draft = "Let’s discuss this photo."
+            } catch { gallery.say(error, "Could not start photo chat") }
+        }
     }
 
     private func upload(into album: String?, folders: Bool = true) {

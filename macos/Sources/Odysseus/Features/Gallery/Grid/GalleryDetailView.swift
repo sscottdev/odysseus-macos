@@ -60,6 +60,8 @@ struct GalleryDetailView: View {
             OdyButton("Edit") { actions.edit(image) }.help("Edit (E)")
             if let session = image.sessionId {
                 OdyButton("Open chat") { openChat(session) }.help("Open the chat that made this image")
+            } else if !image.isVideo {
+                OdyButton("Discuss") { actions.discuss(image) }.help("Start a new chat with this photo")
             }
             OdyIconButton(symbol: image.isFavorite ? "heart.fill" : "heart",
                           label: image.isFavorite ? "Unfavorite" : "Favorite", tinted: image.isFavorite) {

@@ -50,6 +50,41 @@ final class EmailLibStub: URLProtocol {
 
     // MARK: Requests + decoding
 
+    @Test func readDecodesThreadTurnsBoundariesAndHTML() async throws {
+        EmailLibStub.reset("""
+        {"uid":"9","subject":"Re: plan","from_name":"Ann","from_address":"ann@x.io","body":"Yes\\n> earlier",
+         "body_html":"<p>Yes</p><blockquote>earlier</blockquote>","boundaries":{"sig_start":-1,"quote_start":4},
+         "thread_turns":[{"level":0,"body_html":"<p>Yes</p>","meta":""},{"level":1,"body_html":"earlier","meta":"Bob <b@x.io> · Mon"}],
+         "sender_signature":null,"attachments":[]}
+        """)
+        let d = try await client.emailLibRead(uid: "9", folder: "INBOX", accountID: nil)
+        #expect(d.bodyHtml == "<p>Yes</p><blockquote>earlier</blockquote>")
+        #expect(d.boundaries == EmailLibrary.Boundaries(sigStart: -1, quoteStart: 4))
+        #expect(d.threadTurns?.map(\.level) == [0, 1])
+        #expect(d.threadTurns?.last?.meta == "Bob <b@x.io> · Mon")
+    }
+
+    @Test func attachmentAsDocPostsAndReturnsDocID() async throws {
+        EmailLibStub.reset(#"{"doc_id":"d-1","title":"report"}"#)
+        let id = try await client.emailLibAttachmentAsDoc(uid: "12", index: 2, folder: "Sent", accountID: "acc")
+        let req = try #require(EmailLibStub.last?.request)
+        #expect(id == "d-1")
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/api/email/attachment-as-doc/12/2")
+        #expect(query(req) == ["folder": "Sent", "account_id": "acc"])
+        EmailLibStub.reset(#"{"error":"Unsupported type"}"#)
+        await #expect(throws: (any Error).self) { try await client.emailLibAttachmentAsDoc(uid: "12", index: 0, folder: "INBOX", accountID: nil) }
+        #expect(EmailLibrary.opensAsDocument("Q3.PDF") && EmailLibrary.opensAsDocument("notes.md") && !EmailLibrary.opensAsDocument("a.png"))
+    }
+
+    @Test func addressBookFlattensEmails() async throws {
+        EmailLibStub.reset(#"{"contacts":[{"name":"Ann","emails":["Ann@X.io","ann@home.io"]},{"name":"NoMail","emails":[]}],"count":2}"#)
+        let book = try await client.emailLibAddressBook()
+        #expect(EmailLibStub.last?.request.url?.path == "/api/contacts/list")
+        #expect(book == [EmailLibrary.Contact(name: "Ann", address: "ann@x.io"), EmailLibrary.Contact(name: "Ann", address: "ann@home.io")])
+    }
+
+
     @Test func listBuildsQueryAndDecodesMixedShapes() async throws {
         EmailLibStub.reset("""
         {"emails":[{"uid":"42","subject":"Invoice","from_name":"Ann","from_address":"ann@x.io","to":"me@x.io",

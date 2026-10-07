@@ -163,6 +163,8 @@ struct EditorLayer: Identifiable, Equatable {
     var visible = true
     var opacity: Double = 1
     var masks: [EditorMask] = []
+    /// Non-destructive FX (web: layer.adjustments), applied when compositing.
+    var adjustments = EditorAdjustments()
     /// The mask brush/eraser paint into; nil = paint the layer's pixels.
     var activeMaskID: Int?
 
@@ -246,7 +248,7 @@ struct EditorDocument: Equatable {
     mutating func duplicateLayer(at index: Int) {
         let src = layers[index]
         let copy = EditorLayer(id: nextID, name: src.name + " copy", image: src.image, offset: src.offset,
-                               visible: src.visible, opacity: src.opacity)
+                               visible: src.visible, opacity: src.opacity, adjustments: src.adjustments)
         nextID += 1
         layers.insert(copy, at: index + 1)
         activeLayerID = copy.id
@@ -305,7 +307,7 @@ struct EditorDocument: Equatable {
         let ctx = EditorRaster.context(width, height)
         for layer in layers {
             ctx.setAlpha(layer.opacity)
-            ctx.drawUpright(layer.image, at: layer.offset)
+            ctx.drawUpright(layer.adjustments.apply(to: layer.image), at: layer.offset)
         }
         return ctx.makeImage()!
     }
@@ -339,6 +341,7 @@ struct EditorDocument: Equatable {
         layers[index - 1].opacity = 1
         layers[index - 1].visible = true
         layers[index - 1].offset = .zero
+        layers[index - 1].adjustments = EditorAdjustments()  // baked in by the composite
         layers[index - 1].masks += upper.masks
         layers.remove(at: index)
         activeLayerID = lower.id
@@ -351,6 +354,7 @@ struct EditorDocument: Equatable {
         base.image = flattened()
         base.opacity = 1
         base.offset = .zero
+        base.adjustments = EditorAdjustments()
         base.masks = visible.flatMap(\.masks)
         layers = [base]
         activeLayerID = base.id

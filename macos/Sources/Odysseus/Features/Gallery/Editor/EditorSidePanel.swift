@@ -61,6 +61,12 @@ struct EditorSidePanel: View {
             percent("Opacity", $editor.eraserOpacity, 10...100)
             percent("Flow", $editor.eraserFlow, 5...100)
             percent("Softness", $editor.eraserSoftness, 0...300, help: "Soft brush edge — the eraser fades out at the perimeter.")
+        case .clone:
+            EditorSectionTitle("Clone Stamp", help: "⌥-click to pick the spot to copy from, then paint: each stroke copies from the source at the same offset.")
+            sizeSlider
+            percent("Opacity", $editor.brushOpacity, 10...100)
+            percent("Softness", $editor.brushSoftness, 0...300)
+            EditorHint(editor.cloneSource == nil ? "⌥-click to set a clone source." : "Source set. ⌥-click again to move it.")
         case .lasso:
             EditorSectionTitle("Lasso")
             selectionActions
@@ -119,6 +125,10 @@ struct EditorSidePanel: View {
 
     @ViewBuilder private var selectionActions: some View {
         if editor.selection != nil {
+            EditorSlider(label: "Feather", value: $editor.selectionFeather, range: 0...200,
+                         help: "Soften the selection edge before Erase, Copy Layer, To Mask and filters.") { "\(Int($0))px" }
+            EditorSlider(label: "Edge stroke", value: $editor.selectionGrow, range: -40...40,
+                         help: "Expand (+) or contract (−) the selection before baking.") { ($0 > 0 ? "+" : "") + "\(Int($0))px" }
             FlowLayout(spacing: 4) {
                 EditorButton(title: editor.selectionVisible ? "Hide" : "Show",
                              symbol: editor.selectionVisible ? "eye" : "eye.slash") { editor.selectionVisible.toggle() }
@@ -191,6 +201,7 @@ private struct EditorLayersPanel: View {
     @Environment(ThemeStore.self) private var theme
     @State private var renaming: Int?
     @State private var renameText = ""
+    @State private var fxLayer: Int?
 
     var body: some View {
         let p = theme.palette
@@ -242,6 +253,16 @@ private struct EditorLayersPanel: View {
                         .onTapGesture(count: 2) { renameText = layer.name; renaming = layer.id }
                 }
                 Spacer(minLength: 0)
+                Button { fxLayer = layer.id } label: {
+                    Text("FX").font(.ody(9, .bold))
+                        .foregroundStyle(layer.adjustments.isIdentity ? p.muted : p.accent)
+                        .padding(.horizontal, 4).padding(.vertical, 2)
+                        .background(layer.adjustments.isIdentity ? .clear : p.accent.opacity(0.14), in: .rect(cornerRadius: 4))
+                }
+                .buttonStyle(.plain).help("Adjustments").accessibilityLabel("Adjustments for \(layer.name)")
+                .popover(isPresented: Binding(get: { fxLayer == layer.id }, set: { if !$0 { fxLayer = nil } }), arrowEdge: .leading) {
+                    EditorAdjustmentsPopover(editor: editor, layerID: layer.id)
+                }
                 Menu {
                     Button("Rename") { renameText = layer.name; renaming = layer.id }
                     Button("Duplicate") { editor.layerAction(layer.id, "Duplicate layer") { $0.duplicateLayer(at: $1) } }

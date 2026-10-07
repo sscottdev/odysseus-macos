@@ -63,6 +63,16 @@ final class EmailLibraryStore {
     // Reader
     var openUID: String?
     var toast: Toast?
+    /// Set by the hosting view: opens a message in its own tab (true) or window,
+    /// and a document id in the editor (web: "Open in new tab", attachment → document).
+    @ObservationIgnored var openDetached: ((Message, Bool) -> Void)?
+    @ObservationIgnored var openDocument: ((String) -> Void)?
+
+    /// The user's own addresses (web `_meEmailAddrs`), for "mine" bubbles and folds.
+    var myAddresses: Set<String> {
+        Set(accounts.flatMap { [$0.fromAddress, $0.imapUser] }.compactMap { $0?.lowercased().trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty })
+    }
 
     @ObservationIgnored private var loadSeq = 0
     @ObservationIgnored private var searchTask: Task<Void, Never>?
@@ -144,7 +154,11 @@ final class EmailLibraryStore {
     }
 
     func loadContacts() async {
-        contacts = (try? await client.emailLibContacts()) ?? []
+        // Recent correspondents, then the address book (web `_buildSuggestionSource`).
+        async let recent = try? client.emailLibContacts()
+        async let book = try? client.emailLibAddressBook()
+        var seen = Set<String>()
+        contacts = ((await recent ?? []) + (await book ?? [])).filter { seen.insert($0.address.lowercased()).inserted }
     }
 
     /// `_loadEmails` (or `_loadScheduled` for the virtual folder).

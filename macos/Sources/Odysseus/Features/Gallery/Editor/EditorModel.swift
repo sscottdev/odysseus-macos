@@ -9,8 +9,16 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class EditorModel {
     let client: OdysseusClient
-    let imageURL: URL
+    /// What the editor opened: a gallery photo, a blank canvas, or a saved project.
+    enum Source: Hashable {
+        case image(URL)
+        case blank(width: Int, height: Int, name: String)
+        case draft(id: String, name: String)
+    }
+
+    let source: Source
     let imageID: String?
+    var imageURL: URL? { if case let .image(u) = source { u } else { nil } }
     @ObservationIgnored var onSaved: (() -> Void)?
 
     private(set) var state: LoadState<Void> = .loading
@@ -41,7 +49,7 @@ final class EditorModel {
     private(set) var samBusy = false
 
     // In-progress gestures (document space)
-    private(set) var stroke: EditorStroke?
+    var stroke: EditorStroke?
     private(set) var lassoDraft: [CGPoint] = []
     var cropRect: CGRect?
     private(set) var guides: [EditorSnapGuide] = []
@@ -65,14 +73,30 @@ final class EditorModel {
     var cutoutFeather = 0.0
     var cutoutGrow = 0.0
 
+    // Clone stamp (web: state.cloneSource*): the ⌥-clicked point and its layer, and
+    // the active stroke's source snapshot and start.
+    var cloneSource: (point: CGPoint, layerID: Int)?
+    @ObservationIgnored var cloneStroke: (start: CGPoint, image: CGImage, offset: CGPoint)?
+    // Selection refinement applied before baking (web: lasso/wand Feather + Edge stroke).
+    var selectionFeather = 0.0
+    var selectionGrow = 0.0
+    /// The active layer as it was when Transform opened, while the popover previews.
+    var transformBase: EditorLayer?
+    // Drafts / projects (web: state.draftId, persistTimer)
+    var draftID: String?
+    var draftName = "Untitled"
+    @ObservationIgnored var persistTask: Task<Void, Never>?
+    @ObservationIgnored var persistGeneration = 0
+    @ObservationIgnored var adjCache: [Int: (src: CGImage, adj: EditorAdjustments, out: CGImage)] = [:]
+
     @ObservationIgnored private var flatCache: CGImage?
     @ObservationIgnored private var maskCache: CGImage??
     @ObservationIgnored private var foregroundCache: CGImage??
     @ObservationIgnored private var internalClipboard: CGImage?
 
-    init(client: OdysseusClient, imageURL: URL, imageID: String?) {
+    init(client: OdysseusClient, source: Source, imageID: String?) {
         self.client = client
-        self.imageURL = imageURL
+        self.source = source
         self.imageID = imageID
     }
 
@@ -81,12 +105,29 @@ final class EditorModel {
     func load() async {
         state = .loading
         do {
-            let (data, response) = try await URLSession.shared.data(from: imageURL)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                throw OdysseusError.http(status: http.statusCode, body: "")
+            switch source {
+            case let .image(url):
+                let (data, response) = try await URLSession.shared.data(from: url)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    throw OdysseusError.http(status: http.statusCode, body: "")
+                }
+                guard let image = EditorRaster.decode(data) else { throw CocoaError(.fileReadCorruptFile) }
+                doc = EditorDocument(image: image)
+                draftName = url.deletingPathExtension().lastPathComponent
+                // Unsaved edits of this photo from an earlier session (web `_findDraftForImage`).
+                if let imageID, let found = await findDraft(forImage: imageID) {
+                    doc = found
+                    notice = "Restored your unsaved edits"
+                }
+            case let .blank(w, h, name):
+                doc = EditorDocument(width: w, height: h)
+                doc.addLayer(named: "Background")
+                draftName = name
+            case let .draft(id, name):
+                draftID = id
+                draftName = name
+                doc = try await loadDraft(id)
             }
-            guard let image = EditorRaster.decode(data) else { throw CocoaError(.fileReadCorruptFile) }
-            doc = EditorDocument(image: image)
             history = EditorHistory()
             fitRequested = true
             state = .loaded(())
@@ -115,6 +156,7 @@ final class EditorModel {
         if let t = inpaintTuner, !doc.layers.contains(where: { $0.id == t.layerID }) { inpaintTuner = nil }
         if let t = cutoutTuner, !doc.layers.contains(where: { $0.id == t.layerID }) { cutoutTuner = nil }
         if let s = selection, s.mask.width != doc.width || s.mask.height != doc.height { selection = nil }
+        schedulePersist()
     }
 
     func undo() { commitLive("Adjust"); if let prev = history.undo(current: doc) { set(prev) } }
@@ -173,7 +215,7 @@ final class EditorModel {
     }
 
     /// Applies an in-between state without a history entry; the first one remembers where it started.
-    private func live(_ next: EditorDocument) {
+    func live(_ next: EditorDocument) {
         if liveBase == nil { liveBase = doc }
         set(next)
     }
@@ -269,6 +311,8 @@ final class EditorModel {
         case .brush, .eraser, .inpaint:
             guard doc.activeLayer != nil else { return }
             stroke = makeStroke(at: p, flip: modifiers.contains([.control, .option]))
+        case .clone:
+            beginClone(at: p, modifiers: modifiers)
         case .lasso:
             lassoDraft = [p]
         case .move:
@@ -283,7 +327,7 @@ final class EditorModel {
 
     func pointerDragged(_ p: CGPoint, modifiers: NSEvent.ModifierFlags) {
         switch tool {
-        case .brush, .eraser, .inpaint:
+        case .brush, .eraser, .inpaint, .clone:
             if let last = stroke?.points.last, hypot(last.x - p.x, last.y - p.y) >= 0.5 { stroke?.points.append(p) }
         case .lasso:
             if let last = lassoDraft.last, hypot(last.x - p.x, last.y - p.y) >= 1 { lassoDraft.append(p) }
@@ -319,6 +363,8 @@ final class EditorModel {
             stroke = nil
             let label = tool == .inpaint ? (s.erase ? "Erase mask" : "Paint mask") : (tool == .eraser ? "Erase" : "Brush stroke")
             edit(label) { $0.paint(s) }
+        case .clone:
+            endClone()
         case .lasso:
             let pts = lassoDraft
             lassoDraft = []
@@ -426,17 +472,17 @@ final class EditorModel {
     }
 
     func deleteSelection() {
-        guard let s = selection else { return }
+        guard let s = refinedSelection else { return }
         edit("Delete selection") { $0.eraseSelection(s) }
     }
 
     func copySelectionToLayer() {
-        guard let s = selection, let pixels = doc.selectedPixels(s) else { return }
+        guard let s = refinedSelection, let pixels = doc.selectedPixels(s) else { return }
         edit("Copy to layer") { $0.addLayer(named: "Selection", image: pixels) }
     }
 
     func selectionToMask() {
-        guard let s = selection else { return }
+        guard let s = refinedSelection else { return }
         edit("Selection to mask") { $0.addToMask(s) }
         selection = nil
         notice = "Selection added to the inpaint mask"
@@ -597,7 +643,7 @@ final class EditorModel {
 
     // MARK: Save / export (web: #ge-save, exportToGallery, #ge-download)
 
-    private var saveAsJPEG: Bool { ["jpg", "jpeg"].contains(imageURL.pathExtension.lowercased()) }
+    private var saveAsJPEG: Bool { ["jpg", "jpeg"].contains(imageURL?.pathExtension.lowercased() ?? "") }
 
     private func writeTemp() throws -> URL {
         let jpeg = saveAsJPEG
@@ -631,6 +677,7 @@ final class EditorModel {
             let url = try writeTemp()
             defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
             notice = try await body(url)
+            clearDraft()  // saved back to the gallery: the draft has served its purpose
             onSaved?()
         } catch {
             notice = "Save failed: \(AppModel.describe(error))"
@@ -641,7 +688,7 @@ final class EditorModel {
     func export() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
-        panel.nameFieldStringValue = imageURL.deletingPathExtension().lastPathComponent + "-edited.png"
+        panel.nameFieldStringValue = (imageURL?.deletingPathExtension().lastPathComponent ?? draftName) + "-edited.png"
         panel.isExtensionHidden = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let type: UTType = ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) ? .jpeg : .png

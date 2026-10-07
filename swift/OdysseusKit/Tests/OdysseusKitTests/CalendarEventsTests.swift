@@ -46,6 +46,35 @@ final class CalendarEventsStub: URLProtocol {
         return OdysseusClient(baseURL: URL(string: "http://odysseus.test:7860")!, configuration: config)
     }()
 
+    @Test func retimeSendsOnlyTheTimes() async throws {
+        CalendarEventsStub.reply(#"{"ok": true}"#)
+        try await client.retimeCalendarEvent(uid: "a1", dtstart: nil, dtend: "2026-10-06T11:00:00+02:00")
+        let last = try #require(CalendarEventsStub.last)
+        #expect(last.request.httpMethod == "PUT")
+        #expect(last.request.url?.path == "/api/calendar/events/a1")
+        #expect(CalendarEventsStub.lastJSON as NSDictionary == ["dtend": "2026-10-06T11:00:00+02:00"] as NSDictionary)
+    }
+
+    @Test func quickParsePostsTextAndZone() async throws {
+        CalendarEventsStub.reply("""
+        {"ok": true, "event": {"summary": "Lunch with Sam", "dtstart": "2026-10-09T13:00:00", "dtend": "2026-10-09T14:00:00",
+         "all_day": false, "location": "Downtown", "description": ""}, "confidence": 0.9}
+        """)
+        let tz = TimeZone(identifier: "Europe/Stockholm")!
+        let e = try await client.quickParseCalendarEvent("lunch with sam friday 1pm", timeZone: tz,
+                                                        now: Date(timeIntervalSince1970: 1_791_000_000))
+        #expect(e.summary == "Lunch with Sam" && e.allDay == false && e.location == "Downtown")
+        let body = CalendarEventsStub.lastJSON
+        #expect(CalendarEventsStub.last?.request.url?.path == "/api/calendar/quick-parse")
+        #expect(body["text"] as? String == "lunch with sam friday 1pm")
+        #expect(body["tz"] as? String == "Europe/Stockholm")
+        #expect(body["tz_offset"] as? Int == 120)
+        CalendarEventsStub.reply(#"{"ok": false, "error": "No LLM endpoint configured"}"#)
+        await #expect(throws: OdysseusError.http(status: 200, body: "No LLM endpoint configured")) {
+            _ = try await client.quickParseCalendarEvent("x")
+        }
+    }
+
     @Test func decodesEventsFromTheListRoute() async throws {
         // Shape of routes/calendar_routes.py _event_to_dict + an expanded occurrence.
         CalendarEventsStub.reply("""

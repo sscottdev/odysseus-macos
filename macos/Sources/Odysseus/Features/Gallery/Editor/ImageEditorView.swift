@@ -7,7 +7,7 @@ import SwiftUI
 /// "Save over original"; without it Save adds a copy to the gallery.
 struct ImageEditorView: View {
     let model: AppModel
-    let imageURL: URL
+    let source: EditorModel.Source
     var imageID: String? = nil
     var onSaved: (() -> Void)? = nil
 
@@ -23,8 +23,8 @@ struct ImageEditorView: View {
                 Color.clear
             }
         }
-        .task(id: imageURL) {
-            let e = EditorModel(client: model.client, imageURL: imageURL, imageID: imageID)
+        .task(id: source) {
+            let e = EditorModel(client: model.client, source: source, imageID: imageID)
             e.onSaved = onSaved
             editor = e
             await e.load()
@@ -39,6 +39,8 @@ private struct EditorScreen: View {
     @State private var showHistory = false
     @State private var showShortcuts = false
     @State private var keyMonitor: Any?
+    @State private var canvasSize = false
+    @State private var blur: EditorBlurSheet.Kind?
 
     var body: some View {
         let p = theme.palette
@@ -57,6 +59,8 @@ private struct EditorScreen: View {
         .overlay(alignment: .bottom) { toast }
         .onAppear(perform: installKeys)
         .onDisappear(perform: removeKeys)
+        .sheet(isPresented: $canvasSize) { EditorCanvasSizeSheet(editor: editor) }
+        .sheet(item: $blur) { EditorBlurSheet(editor: editor, kind: $0) }
     }
 
     // MARK: Top bar (web: build/topbar.js)
@@ -85,8 +89,12 @@ private struct EditorScreen: View {
             EditorStackedButton(glyph: "arrow.down.right.and.arrow.up.left", label: "Fit") { editor.fitRequested = true }
             EditorStackedButton(glyph: "1.magnifyingglass", label: "Scale") { editor.zoom = 1 }
             Spacer(minLength: 8)
-            Text("\(editor.doc.width)×\(editor.doc.height)").font(.ody(10)).foregroundStyle(p.muted).help("Canvas size")
+            Text(verbatim: "\(editor.doc.width)×\(editor.doc.height)").font(.ody(10)).foregroundStyle(p.muted).help("Canvas size")
             Menu {
+                Button("Canvas…") { canvasSize = true }
+                Button("Transform layer…") { editor.beginTransform() }
+                    .disabled(editor.doc.activeLayer == nil)
+                Divider()
                 Button("Rotate 90° CW") { editor.rotate(90) }
                 Button("Rotate 90° CCW") { editor.rotate(270) }
                 Button("Rotate 180°") { editor.rotate(180) }
@@ -98,6 +106,17 @@ private struct EditorScreen: View {
             } label: { menuLabel("Image") }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("Image actions")
+                .popover(isPresented: Binding(get: { editor.transformBase != nil }, set: { if !$0 { editor.endTransform(apply: false) } }),
+                         arrowEdge: .bottom) { EditorTransformPanel(editor: editor) }
+            Menu {
+                Section("Blur") {
+                    Button("Gaussian Blur…") { blur = .gaussian }
+                    Button("Zoom Blur…") { blur = .zoom }
+                }
+            } label: { menuLabel("Filter") }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Filters")
+                .disabled(editor.doc.activeLayer == nil)
             separator
             OdyIconButton(symbol: "keyboard", label: "Keyboard shortcuts (?)") { showShortcuts.toggle() }
                 .popover(isPresented: $showShortcuts, arrowEdge: .bottom) { EditorShortcutsList() }
@@ -110,6 +129,10 @@ private struct EditorScreen: View {
                 Divider()
                 Button("Export PNG or JPEG…") { editor.export() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
+                Section("Project") {
+                    Button("Save project (.json)…") { editor.saveProjectFile() }
+                    Button("Load project…") { editor.loadProjectFile() }
+                }
             } label: {
                 HStack(spacing: 4) {
                     if editor.busy != nil { ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10) }
@@ -218,15 +241,18 @@ private struct EditorScreen: View {
         case .brushSmaller: editor.scaleBrush(0.9)
         case .brushBigger: editor.scaleBrush(1.1)
         case .confirm:
+            if editor.transformBase != nil { editor.endTransform(apply: true); return true }
             guard editor.cropRect != nil else { return false }
             editor.applyCrop()
         case .cancel:
-            if editor.cropRect != nil { editor.cropRect = nil } else if editor.selection != nil { editor.deselect() } else { return false }
+            if editor.transformBase != nil { editor.endTransform(apply: false) }
+            else if editor.cropRect != nil { editor.cropRect = nil } else if editor.selection != nil { editor.deselect() } else { return false }
         case .zoomIn: editor.zoom = min(16, editor.zoom * 1.25)
         case .zoomOut: editor.zoom = max(0.05, editor.zoom / 1.25)
         case .zoomFit: editor.fitRequested = true
         case .zoomActual: editor.zoom = 1
         case .toggleShortcuts: toggleShortcuts()
+        case .transform: editor.beginTransform()
         }
         return true
     }

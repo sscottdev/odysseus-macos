@@ -40,6 +40,21 @@ public struct CalendarEventDraft: Encodable, Sendable, Equatable {
     }
 }
 
+/// What quick-parse extracted: naive local "YYYY-MM-DDTHH:MM:SS" times, or
+/// "YYYY-MM-DD" dates for an all-day event.
+public struct QuickParsedEvent: Decodable, Sendable, Equatable {
+    public var summary: String?
+    public var dtstart: String?
+    public var dtend: String?
+    public var allDay: Bool?
+    public var location: String?
+    public var description: String?
+    public init(summary: String?, dtstart: String?, dtend: String?, allDay: Bool?, location: String?, description: String?) {
+        self.summary = summary; self.dtstart = dtstart; self.dtend = dtend; self.allDay = allDay
+        self.location = location; self.description = description
+    }
+}
+
 public struct CalendarCollection: Decodable, Sendable, Hashable, Identifiable {
     public var name: String
     public var href: String
@@ -100,6 +115,26 @@ extension OdysseusClient {
         var body = draft
         body.calendarHref = nil  // EventUpdate can't move events between calendars
         let _: Ignored = try await sendJSON("api/calendar/events/\(uid)", method: "PUT", body: body)
+    }
+
+    /// Moves or resizes an event: only the times change (web `_updateEvent(uid,
+    /// {dtstart, dtend})` after a drag). A nil end leaves it as is.
+    public func retimeCalendarEvent(uid: String, dtstart: String?, dtend: String?) async throws {
+        struct Body: Encodable { var dtstart: String?; var dtend: String? }
+        let _: Ignored = try await sendJSON("api/calendar/events/\(uid)", method: "PUT", body: Body(dtstart: dtstart, dtend: dtend))
+    }
+
+    /// Natural-language quick add (`POST /api/calendar/quick-parse`): the server's
+    /// utility model turns "lunch with Sam Friday 1pm" into event fields.
+    public func quickParseCalendarEvent(_ text: String, timeZone: TimeZone = .current, now: Date = .now) async throws -> QuickParsedEvent {
+        struct Body: Encodable { var text: String; var tz: String; var tzOffset: Int }
+        struct Reply: Decodable { var ok: Bool?; var event: QuickParsedEvent?; var error: String?; var detail: String? }
+        let reply: Reply = try await sendJSON("api/calendar/quick-parse",
+                                              body: Body(text: text, tz: timeZone.identifier, tzOffset: timeZone.secondsFromGMT(for: now) / 60))
+        guard reply.ok == true, let event = reply.event else {
+            throw OdysseusError.http(status: 200, body: reply.error ?? reply.detail ?? "Quick add failed")
+        }
+        return event
     }
 
     /// `occurrenceOnly` with an occurrence uid adds an EXDATE instead of deleting the series.

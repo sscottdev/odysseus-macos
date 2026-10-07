@@ -11,6 +11,8 @@ enum EmailHTML {
         var html: String
         /// Remote `<img>` sources that were replaced with a placeholder.
         var blockedImages: [String]
+        /// `cid:` images that were replaced with a placeholder.
+        var inlineImages: [String] = []
     }
 
     /// Strips everything that can run code or reach the network, except remote
@@ -29,7 +31,7 @@ enum EmailHTML {
         s.replace(#/(?i)url\s*\([^)]*\)/#, with: "none")
         s.replace(#/(?i)@import/#, with: "")
 
-        var blocked: [String] = []
+        var blocked: [String] = [], cids: [String] = []
         s.replace(#/(?i)<img\b[^>]*>/#) { m in
             let tag = String(m.0)
             let src = attribute("src", in: tag) ?? ""
@@ -39,10 +41,11 @@ enum EmailHTML {
             if let data = inlined[src] { return "<img src=\"\(data)\" alt=\"\(escape(alt))\">" }
             let remote = src.lowercased().hasPrefix("http")
             if remote { blocked.append(src) }
+            if src.lowercased().hasPrefix("cid:") { cids.append(src) }
             let label = alt.isEmpty ? (remote ? "remote image" : "inline image") : alt
-            return "<span>[\(escape(label))]</span>"
+            return "<span class=\"ody-img-ph\">[\(escape(label))]</span>"
         }
-        return Sanitized(html: s, blockedImages: blocked)
+        return Sanitized(html: s, blockedImages: blocked, inlineImages: cids)
     }
 
     static func attribute(_ name: String, in tag: String) -> String? {
