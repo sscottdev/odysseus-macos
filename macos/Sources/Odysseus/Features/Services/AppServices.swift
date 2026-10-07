@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import OdysseusKit
+import UserNotifications
 
 /// App-wide work that runs from sign-in, not from whichever screen happens to be open:
 /// the activity heartbeat (app.js `initForegroundActivityHeartbeat`), note and calendar
@@ -53,7 +54,7 @@ final class AppServices {
             every(.seconds(60)) { await self.refreshEmail(client) },
             every(.seconds(20)) { await self.refreshWork(client) },
             every(.seconds(600)) {
-                await CalendarReminders.sync(client)
+                await self.syncCalendarReminders(client)
                 await self.refreshCalendar(client)
             },
         ]
@@ -139,6 +140,32 @@ final class AppServices {
             let items = n.items ?? []
             return !(n.hasItems && !items.isEmpty && items.allSatisfy(\.done))
         }.count
+    }
+
+    // MARK: Calendar reminders
+
+    /// CalendarReminders.sync without its `center.delegate = ForegroundPresenter` (which would
+    /// take notification clicks away from NotificationCenterStore): same "cal-remind-" ids, so
+    /// the calendar editor's own scheduling replaces rather than duplicates these.
+    func syncCalendarReminders(_ client: OdysseusClient) async {
+        guard Bundle.main.bundleURL.pathExtension == "app", let notes = try? await client.calendarReminders() else { return }
+        let center = UNUserNotificationCenter.current()
+        guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+        let prefix = "cal-remind-"
+        let keep = Set(notes.map { prefix + $0.id })
+        let stale = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) && !keep.contains($0) }
+        center.removePendingNotificationRequests(withIdentifiers: stale)
+        for note in notes {
+            guard let raw = note.dueDate, let due = CalendarReminders.parseDue(raw), due > .now else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = note.title ?? "Calendar Reminder"
+            content.body = note.items?.first?.text ?? ""
+            content.sound = .default
+            content.userInfo = ["feature": Feature.calendar.rawValue]
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: due)
+            try? await center.add(UNNotificationRequest(identifier: prefix + note.id, content: content,
+                                                        trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+        }
     }
 
     // MARK: Email
