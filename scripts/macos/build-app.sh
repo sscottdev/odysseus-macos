@@ -52,13 +52,11 @@ install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS
 [ -n "${SPARKLE_FEED_URL:-}" ] && plutil -replace SUFeedURL -string "$SPARKLE_FEED_URL" "$APP/Contents/Info.plist"
 [ -n "${SPARKLE_PUBLIC_KEY:-}" ] && plutil -replace SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$APP/Contents/Info.plist"
 
-if [ -f "$REPO/assets/branding/odysseus.jpg" ]; then
-  TMPIMG="$(mktemp -d)"
-  sips -s format png -c 720 720 "$REPO/assets/branding/odysseus.jpg" --out "$TMPIMG/sq.png" >/dev/null
-  sips -z 512 512 "$TMPIMG/sq.png" --out "$TMPIMG/icon.png" >/dev/null
-  sips -s format icns "$TMPIMG/icon.png" --out "$RES/odysseus.icns" >/dev/null
-  rm -rf "$TMPIMG"
-fi
+# sips' icns encoder caps at 512px.
+TMPIMG="$(mktemp -d)"
+sips -z 512 512 "$REPO/macos/Resources/AppIcon.png" --out "$TMPIMG/icon.png" >/dev/null
+sips -s format icns "$TMPIMG/icon.png" --out "$RES/odysseus.icns" >/dev/null
+rm -rf "$TMPIMG"
 
 # ── 3. Python runtime ──
 mkdir -p "$CACHE"

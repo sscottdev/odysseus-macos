@@ -38,6 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // activate() here: a click activates a regular app, and test launches shouldn't steal focus.
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // No bundle means no CFBundleIconFile, so the Dock shows a generic exec icon.
+        if Bundle.main.bundleURL.pathExtension != "app",
+           let repo = ProcessInfo.processInfo.environment["ODYSSEUS_DEV_REPO"],
+           let icon = NSImage(contentsOfFile: repo + "/macos/Resources/AppIcon.png") {
+            NSApp.applicationIconImage = icon
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
